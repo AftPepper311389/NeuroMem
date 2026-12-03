@@ -305,11 +305,14 @@ class SQLiteStore:
                 (namespace, limit),
             ).fetchall()
             edges = db.execute(
-                """SELECT a.* FROM associations a
-                JOIN memories s ON s.id=a.source_id
-                JOIN memories t ON t.id=a.target_id
-                WHERE s.namespace=? AND t.namespace=?
+                """WITH selected AS (
+                    SELECT id FROM memories WHERE namespace=?
+                    ORDER BY updated_at DESC LIMIT ?
+                )
+                SELECT a.* FROM associations a
+                JOIN selected s ON s.id=a.source_id
+                JOIN selected t ON t.id=a.target_id
                 ORDER BY a.strength DESC LIMIT ?""",
-                (namespace, namespace, limit * 4),
+                (namespace, limit, limit * 4),
             ).fetchall()
             return nodes, edges
