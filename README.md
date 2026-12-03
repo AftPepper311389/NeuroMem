@@ -29,7 +29,9 @@ Memory records include namespace, importance, source, tags, metadata, timestamps
 - Duplicate reinforcement and importance scoring.
 - Lexical retrieval with recency and importance weighting.
 - Optional semantic vector retrieval through a pluggable embedding provider.
-- Explicit associations between memories.
+- Typed, persistent associations with edge strength and activation metadata.
+- Bounded spreading activation across the memory graph.
+- Namespace-isolated graph snapshots for visualization.
 - Basic consolidation of high-importance episodic memories.
 - Configurable decay ranking and explicit forgetting.
 - Namespace isolation for users, agents, and projects.
@@ -67,6 +69,13 @@ fact = memory.remember(
 matches = memory.recall("What database does the project use?", namespace="agent:alpha")
 print(matches[0].content)
 
+# Associative graph retrieval
+project = memory.remember("Project uses PostgreSQL", namespace="agent:alpha")
+memory.associate(fact.id, project.id, namespace="agent:alpha", strength=0.85, relation_type="uses")
+activated = memory.activate("What is the project architecture?", namespace="agent:alpha", seed_limit=5, max_hops=2)
+print([item.to_dict() for item in activated])
+print(memory.graph(namespace="agent:alpha"))
+
 # Optional semantic mode:
 semantic_memory = NeuroMem(
     "semantic.db",
@@ -102,6 +111,11 @@ curl -X POST http://127.0.0.1:8000/v1/recall \
   -d '{"query":"Which database is used?","namespace":"default","limit":5}'
 ```
 
+### Graph REST endpoints
+
+- `POST /v1/activate` — recall seed memories and spread activation through associations.
+- `GET /v1/graph` — return a bounded node/edge snapshot for visualization.
+
 ## MCP server
 
 Start with:
@@ -110,7 +124,7 @@ Start with:
 neuromem-mcp
 ```
 
-The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associate`, `related`, `consolidate`, and `forget`.
+The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associate`, `related`, `activate`, `memory_graph`, `consolidate`, and `forget`.
 
 ## Configuration
 
@@ -122,7 +136,7 @@ The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associat
 
 ## Current limitations
 
-The default retrieval mode is lexical, not semantic. True semantic ranking requires an explicitly configured embedding provider. The initial consolidation rule is deliberately conservative and promotes high-importance episodic traces; it is not yet a neuroscience-validated sleep or replay algorithm. Working-memory capacity policies, automated conflict resolution, graph spreading activation, and production authentication are planned future work.
+The default retrieval mode is lexical, not semantic. True semantic ranking requires an explicitly configured embedding provider. The initial consolidation rule is deliberately conservative and promotes high-importance episodic traces; it is not yet a neuroscience-validated sleep or replay algorithm. The current graph uses explicit associations and bounded strongest-path activation; automatic edge discovery, adaptive Hebbian learning, sophisticated replay/consolidation, automated conflict resolution, and production authentication remain future work.
 
 ## Security
 
