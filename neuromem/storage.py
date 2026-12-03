@@ -1,4 +1,4 @@
-"""SQLite persistence layer."""
+"""SQLite persistence layer with additive schema migrations."""
 import json
 import sqlite3
 from pathlib import Path
@@ -15,9 +15,12 @@ CREATE TABLE IF NOT EXISTS memories (
     updated_at TEXT NOT NULL,
     source TEXT,
     tags TEXT NOT NULL DEFAULT '[]',
-    metadata TEXT NOT NULL DEFAULT '{}'
+    metadata TEXT NOT NULL DEFAULT '{}',
+    memory_type TEXT NOT NULL DEFAULT 'episodic',
+    embedding TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memories_namespace ON memories(namespace);
+CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(namespace, memory_type);
 CREATE TABLE IF NOT EXISTS associations (
     source_id TEXT NOT NULL,
     target_id TEXT NOT NULL,
@@ -46,29 +49,43 @@ class SQLiteStore:
     def _initialize(self) -> None:
         with self.connect() as db:
             db.executescript(SCHEMA)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
+            # Additive migrations keep databases created by NeuroMem 0.1 usable.
+            if "memory_type" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN memory_type TEXT NOT NULL DEFAULT 'episodic'")
+            if "embedding" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN embedding TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(namespace, memory_type)")
 
     def save(self, memory: Any) -> None:
-        data = memory.to_dict()
+        data = memory.to_dict(include_embedding=True)
         with self.connect() as db:
             db.execute(
                 """INSERT INTO memories
-                (id, content, namespace, importance, created_at, updated_at, source, tags, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, content, namespace, importance, created_at, updated_at, source, tags, metadata, memory_type, embedding)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET content=excluded.content,
                 namespace=excluded.namespace, importance=excluded.importance,
                 updated_at=excluded.updated_at, source=excluded.source,
-                tags=excluded.tags, metadata=excluded.metadata""",
+                tags=excluded.tags, metadata=excluded.metadata,
+                memory_type=excluded.memory_type, embedding=excluded.embedding""",
                 (data["id"], data["content"], data["namespace"], data["importance"],
                  data["created_at"], data["updated_at"], data["source"],
-                 json.dumps(data["tags"]), json.dumps(data["metadata"])),
+                 json.dumps(data["tags"]), json.dumps(data["metadata"]),
+                 data["memory_type"], json.dumps(data["embedding"]) if data["embedding"] is not None else None),
             )
 
     def get(self, memory_id: str):
         with self.connect() as db:
             return db.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
 
-    def list(self, namespace: str, limit: int = 100):
+    def list(self, namespace: str, limit: int = 100, memory_type: str | None = None):
         with self.connect() as db:
+            if memory_type:
+                return db.execute(
+                    "SELECT * FROM memories WHERE namespace=? AND memory_type=? ORDER BY updated_at DESC LIMIT ?",
+                    (namespace, memory_type, limit),
+                ).fetchall()
             return db.execute(
                 "SELECT * FROM memories WHERE namespace=? ORDER BY updated_at DESC LIMIT ?",
                 (namespace, limit),
