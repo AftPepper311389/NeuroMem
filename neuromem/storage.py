@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS associations (
     target_id TEXT NOT NULL,
     strength REAL NOT NULL DEFAULT 0.5,
     created_at TEXT NOT NULL,
+    relation_type TEXT NOT NULL DEFAULT 'related',
+    activation_count INTEGER NOT NULL DEFAULT 0,
+    last_activated_at TEXT,
     PRIMARY KEY (source_id, target_id),
     FOREIGN KEY(source_id) REFERENCES memories(id) ON DELETE CASCADE,
     FOREIGN KEY(target_id) REFERENCES memories(id) ON DELETE CASCADE
@@ -49,13 +52,21 @@ class SQLiteStore:
         with self.connect() as db:
             db.executescript(SCHEMA)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
-            # Additive migrations keep existing 0.1 databases readable.
             if "memory_type" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN memory_type TEXT NOT NULL DEFAULT 'episodic'")
             if "embedding" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN embedding TEXT")
-            # Create this index only after the migration, for older databases.
             db.execute("CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(namespace, memory_type)")
+            # Upgrade existing association tables without dropping their edges.
+            edge_columns = {row["name"] for row in db.execute("PRAGMA table_info(associations)")}
+            migrations = {
+                "relation_type": "ALTER TABLE associations ADD COLUMN relation_type TEXT NOT NULL DEFAULT 'related'",
+                "activation_count": "ALTER TABLE associations ADD COLUMN activation_count INTEGER NOT NULL DEFAULT 0",
+                "last_activated_at": "ALTER TABLE associations ADD COLUMN last_activated_at TEXT",
+            }
+            for name, statement in migrations.items():
+                if name not in edge_columns:
+                    db.execute(statement)
 
     def save(self, memory: Any) -> None:
         data = memory.to_dict(include_embedding=True)
@@ -96,12 +107,15 @@ class SQLiteStore:
             cur = db.execute("DELETE FROM memories WHERE id=? AND namespace=?", (memory_id, namespace))
             return cur.rowcount > 0
 
-    def add_association(self, source_id: str, target_id: str, strength: float, created_at: str):
+    def add_association(self, source_id: str, target_id: str, strength: float,
+                        created_at: str, relation_type: str = "related"):
         with self.connect() as db:
             db.execute(
-                "INSERT INTO associations(source_id,target_id,strength,created_at) VALUES(?,?,?,?) "
-                "ON CONFLICT(source_id,target_id) DO UPDATE SET strength=excluded.strength",
-                (source_id, target_id, strength, created_at),
+                """INSERT INTO associations(source_id,target_id,strength,created_at,relation_type)
+                VALUES(?,?,?,?,?)
+                ON CONFLICT(source_id,target_id) DO UPDATE SET
+                strength=excluded.strength, relation_type=excluded.relation_type""",
+                (source_id, target_id, strength, created_at, relation_type),
             )
 
     def associations(self, memory_id: str):
@@ -110,3 +124,27 @@ class SQLiteStore:
                 "SELECT * FROM associations WHERE source_id=? OR target_id=?",
                 (memory_id, memory_id),
             ).fetchall()
+
+    def activate_association(self, source_id: str, target_id: str, activated_at: str):
+        with self.connect() as db:
+            db.execute(
+                """UPDATE associations SET activation_count=activation_count+1,
+                last_activated_at=? WHERE source_id=? AND target_id=?""",
+                (activated_at, source_id, target_id),
+            )
+
+    def graph(self, namespace: str, limit: int = 500):
+        with self.connect() as db:
+            nodes = db.execute(
+                "SELECT id, content, memory_type, importance FROM memories WHERE namespace=? ORDER BY updated_at DESC LIMIT ?",
+                (namespace, limit),
+            ).fetchall()
+            edges = db.execute(
+                """SELECT a.* FROM associations a
+                JOIN memories s ON s.id=a.source_id
+                JOIN memories t ON t.id=a.target_id
+                WHERE s.namespace=? AND t.namespace=?
+                ORDER BY a.strength DESC LIMIT ?""",
+                (namespace, namespace, limit * 4),
+            ).fetchall()
+            return nodes, edges
