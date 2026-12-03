@@ -65,6 +65,27 @@ class SleepCycleRequest(BaseModel):
     reinforcement: float = Field(default=0.01, ge=0, le=0.1)
 
 
+class AssociationAuditRequest(BaseModel):
+    namespace: str = "default"
+    limit: int = Field(default=2000, ge=1, le=10000)
+    weak_strength: float = Field(default=0.15, ge=0, le=1)
+    low_similarity: float = Field(default=0.08, ge=0, le=1)
+
+
+class AssociationPruneRequest(BaseModel):
+    namespace: str = "default"
+    max_quality_score: float = Field(default=0.12, ge=0, le=1)
+    dry_run: bool = True
+    confirm: bool = False
+    limit: int = Field(default=2000, ge=1, le=10000)
+
+
+class ConflictScanRequest(BaseModel):
+    namespace: str = "default"
+    max_memories: int = Field(default=200, ge=2, le=500)
+    min_subject_overlap: float = Field(default=0.5, ge=0, le=1)
+
+
 class ActivateRequest(BaseModel):
     query: str
     namespace: str = "default"
@@ -166,6 +187,21 @@ def replay(request: GraphMaintenanceRequest):
 @app.post("/v1/sleep-cycle")
 def sleep_cycle(request: SleepCycleRequest):
     return memory.sleep_cycle(**request.model_dump())
+
+
+@app.post("/v1/associations/audit")
+def audit_associations(request: AssociationAuditRequest):
+    return memory.audit_associations(**request.model_dump())
+
+
+@app.post("/v1/associations/prune")
+def prune_associations(request: AssociationPruneRequest):
+    return memory.prune_associations(**request.model_dump())
+
+
+@app.post("/v1/conflicts/scan")
+def find_conflicts(request: ConflictScanRequest):
+    return memory.find_conflicts(**request.model_dump())
 
 
 @app.post("/v1/consolidate")
