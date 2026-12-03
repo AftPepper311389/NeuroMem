@@ -289,3 +289,95 @@ def test_graph_snapshot_includes_visualization_metadata(tmp_path):
     assert degrees[a.id] == degrees[b.id] == 1
     assert degrees[isolated.id] == 0
     assert graph["edges"][0]["id"] == f"{a.id}:{b.id}"
+
+
+def test_confidence_evidence_updates_and_persists(tmp_path):
+    path = str(tmp_path / "trust.db")
+    engine = NeuroMem(path)
+    item = engine.remember("The service uses PostgreSQL", confidence=0.4,
+                           source_reliability=0.6)
+    updated = engine.record_evidence(item.id, supports=True, source_reliability=1.0)
+    assert updated["confidence"] > 0.4
+    assert updated["confirmation_count"] == 1
+    reopened = NeuroMem(path).get(item.id)
+    assert reopened.confidence == pytest.approx(updated["confidence"])
+    assert reopened.source_reliability > 0.6
+
+
+def test_challenging_evidence_reduces_confidence(tmp_path):
+    engine = NeuroMem(str(tmp_path / "trust.db"))
+    item = engine.remember("The feature is enabled", confidence=0.9,
+                           source_reliability=0.9)
+    updated = engine.record_evidence(item.id, supports=False, source_reliability=1.0)
+    assert updated["confidence"] < 0.9
+
+
+def test_duplicate_lookup_normalizes_whitespace_and_merges_provenance(tmp_path):
+    engine = NeuroMem(str(tmp_path / "dedupe.db"))
+    first = engine.remember("Project uses   SQLite", confidence=0.4)
+    second = engine.remember("  PROJECT uses SQLite ", confidence=0.9,
+                             source_reliability=0.95)
+    assert first.id == second.id
+    assert second.confidence == pytest.approx(0.9)
+    assert second.source_reliability == pytest.approx(0.95)
+    assert len(engine.list_memories()) == 1
+
+
+def test_semantic_recall_keeps_recent_candidates_for_embedding_provider(tmp_path):
+    class TinyProvider:
+        def embed(self, text):
+            return [1.0, 0.0] if "cat" in text.lower() or "feline" in text.lower() else [0.0, 1.0]
+    engine = NeuroMem(str(tmp_path / "semantic.db"), embedding_provider=TinyProvider())
+    cat = engine.remember("A cat is sleeping")
+    engine.remember("The weather is rainy")
+    assert engine.recall("feline")[0].memory.id == cat.id
+
+
+def test_conflict_scan_detects_numeric_mismatch_and_respects_context(tmp_path):
+    engine = NeuroMem(str(tmp_path / "facts.db"))
+    engine.remember("The cache limit is 128 MB", namespace="ops",
+                    metadata={"environment": "production"})
+    engine.remember("The cache limit is 256 MB", namespace="ops",
+                    metadata={"environment": "production"})
+    engine.remember("The cache limit is 512 MB", namespace="ops",
+                    metadata={"environment": "staging"})
+    result = engine.find_conflicts(namespace="ops")
+    assert result["candidate_conflicts"] == 1
+    assert result["candidates"][0]["conflict_type"] == "numeric_value_mismatch"
+    assert result["skipped_context_mismatch"] >= 1
+
+
+def test_conflict_scan_respects_non_overlapping_validity_periods(tmp_path):
+    engine = NeuroMem(str(tmp_path / "facts.db"))
+    engine.remember("The service is enabled", namespace="ops",
+                    metadata={"valid_from": "2024-01-01", "valid_to": "2024-12-31"})
+    engine.remember("The service is not enabled", namespace="ops",
+                    metadata={"valid_from": "2025-01-01", "valid_to": "2025-12-31"})
+    result = engine.find_conflicts(namespace="ops")
+    assert result["candidate_conflicts"] == 0
+    assert result["skipped_non_overlapping_time"] == 1
+
+
+def test_chinese_conflict_scan_supports_character_ngrams(tmp_path):
+    engine = NeuroMem(str(tmp_path / "facts.db"))
+    engine.remember("生产服务器已经启用", namespace="cn")
+    engine.remember("生产服务器没有启用", namespace="cn")
+    assert engine.find_conflicts(namespace="cn", min_subject_overlap=0.4)["candidate_conflicts"] == 1
+
+
+def test_related_memories_uses_single_join_and_includes_confidence(tmp_path):
+    engine = NeuroMem(str(tmp_path / "related.db"))
+    a = engine.remember("First linked memory")
+    b = engine.remember("Second linked memory", confidence=0.85)
+    engine.associate(a.id, b.id)
+    related = engine.related(a.id)
+    assert related[0]["memory"]["id"] == b.id
+    assert related[0]["memory"]["confidence"] == pytest.approx(0.85)
+
+
+def test_graph_nodes_include_confidence_for_ui(tmp_path):
+    engine = NeuroMem(str(tmp_path / "graph.db"))
+    item = engine.remember("Trust annotated node", confidence=0.92)
+    node = engine.graph()["nodes"][0]
+    assert node["id"] == item.id
+    assert node["confidence"] == pytest.approx(0.92)
