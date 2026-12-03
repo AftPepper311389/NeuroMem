@@ -20,7 +20,6 @@ CREATE TABLE IF NOT EXISTS memories (
     embedding TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memories_namespace ON memories(namespace);
-CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(namespace, memory_type);
 CREATE TABLE IF NOT EXISTS associations (
     source_id TEXT NOT NULL,
     target_id TEXT NOT NULL,
@@ -50,11 +49,12 @@ class SQLiteStore:
         with self.connect() as db:
             db.executescript(SCHEMA)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
-            # Additive migrations keep databases created by NeuroMem 0.1 usable.
+            # Additive migrations keep existing 0.1 databases readable.
             if "memory_type" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN memory_type TEXT NOT NULL DEFAULT 'episodic'")
             if "embedding" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN embedding TEXT")
+            # Create this index only after the migration, for older databases.
             db.execute("CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(namespace, memory_type)")
 
     def save(self, memory: Any) -> None:
