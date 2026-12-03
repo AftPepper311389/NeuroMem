@@ -218,15 +218,29 @@ class NeuroMem:
         """Return a bounded, namespace-isolated node/edge snapshot for visualization."""
         limit = max(1, min(int(limit), 2000))
         nodes, edges = self.store.graph(namespace, limit)
+        degrees: dict[str, int] = {row["id"]: 0 for row in nodes}
+        graph_edges = []
+        for row in edges:
+            degrees[row["source_id"]] = degrees.get(row["source_id"], 0) + 1
+            degrees[row["target_id"]] = degrees.get(row["target_id"], 0) + 1
+            graph_edges.append({
+                "id": f'{row["source_id"]}:{row["target_id"]}',
+                "source": row["source_id"], "target": row["target_id"],
+                "strength": row["strength"], "relation_type": row["relation_type"],
+                "activation_count": row["activation_count"],
+                "last_activated_at": row["last_activated_at"],
+            })
+        graph_nodes = [{
+            "id": row["id"], "content": row["content"],
+            "memory_type": row["memory_type"], "importance": row["importance"],
+            "degree": degrees.get(row["id"], 0),
+        } for row in nodes]
         return {
-            "nodes": [{"id": row["id"], "content": row["content"],
-                       "memory_type": row["memory_type"], "importance": row["importance"]}
-                      for row in nodes],
-            "edges": [{"source": row["source_id"], "target": row["target_id"],
-                       "strength": row["strength"], "relation_type": row["relation_type"],
-                       "activation_count": row["activation_count"],
-                       "last_activated_at": row["last_activated_at"]}
-                      for row in edges],
+            "namespace": namespace,
+            "stats": {"node_count": len(graph_nodes), "edge_count": len(graph_edges),
+                      "isolated_node_count": sum(1 for node in graph_nodes if node["degree"] == 0)},
+            "nodes": graph_nodes,
+            "edges": graph_edges,
         }
 
 
@@ -269,7 +283,7 @@ class NeuroMem:
         min_strength = min(1.0, max(0.0, float(min_strength)))
         max_edges = max(1, min(int(max_edges), 8000))
         now = datetime.now(timezone.utc)
-        _, edges = self.store.graph(namespace, max(1, max_edges // 4))
+        edges = self.store.list_associations(namespace, max_edges)
         decayed = weak_edges = 0
         for edge in edges[:max_edges]:
             stamps = ([edge["last_decay_at"], edge["last_activated_at"]]
