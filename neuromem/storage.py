@@ -67,6 +67,8 @@ class SQLiteStore:
             for name, statement in migrations.items():
                 if name not in edge_columns:
                     db.execute(statement)
+            db.execute("CREATE INDEX IF NOT EXISTS idx_associations_source ON associations(source_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_associations_target ON associations(target_id)")
 
     def save(self, memory: Any) -> None:
         data = memory.to_dict(include_embedding=True)
@@ -132,6 +134,37 @@ class SQLiteStore:
                 last_activated_at=? WHERE source_id=? AND target_id=?""",
                 (activated_at, source_id, target_id),
             )
+
+
+    def association_between(self, left_id: str, right_id: str):
+        with self.connect() as db:
+            return db.execute(
+                """SELECT * FROM associations
+                WHERE (source_id=? AND target_id=?) OR (source_id=? AND target_id=?)
+                ORDER BY created_at LIMIT 1""",
+                (left_id, right_id, right_id, left_id),
+            ).fetchone()
+
+    def set_association_strength(self, source_id: str, target_id: str, strength: float):
+        with self.connect() as db:
+            db.execute(
+                "UPDATE associations SET strength=? WHERE source_id=? AND target_id=?",
+                (min(1.0, max(0.0, strength)), source_id, target_id),
+            )
+
+    def reinforce_association(self, left_id: str, right_id: str, amount: float,
+                              activated_at: str) -> bool:
+        edge = self.association_between(left_id, right_id)
+        if edge is None:
+            return False
+        new_strength = min(1.0, float(edge["strength"]) + max(0.0, amount))
+        with self.connect() as db:
+            db.execute(
+                """UPDATE associations SET strength=?, activation_count=activation_count+1,
+                last_activated_at=? WHERE source_id=? AND target_id=?""",
+                (new_strength, activated_at, edge["source_id"], edge["target_id"]),
+            )
+        return True
 
     def graph(self, namespace: str, limit: int = 500):
         with self.connect() as db:
