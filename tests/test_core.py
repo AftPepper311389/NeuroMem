@@ -275,3 +275,17 @@ def test_conflict_scan_does_not_cross_namespaces(tmp_path):
     engine.remember("The server is enabled", namespace="alpha")
     engine.remember("The server is not enabled", namespace="beta")
     assert engine.find_conflicts(namespace="alpha")["candidate_conflicts"] == 0
+
+
+def test_graph_snapshot_includes_visualization_metadata(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    a = engine.remember("Graph node A")
+    b = engine.remember("Graph node B")
+    isolated = engine.remember("Isolated graph node")
+    engine.associate(a.id, b.id, strength=0.8)
+    graph = engine.graph()
+    assert graph["stats"] == {"node_count": 3, "edge_count": 1, "isolated_node_count": 1}
+    degrees = {node["id"]: node["degree"] for node in graph["nodes"]}
+    assert degrees[a.id] == degrees[b.id] == 1
+    assert degrees[isolated.id] == 0
+    assert graph["edges"][0]["id"] == f"{a.id}:{b.id}"
