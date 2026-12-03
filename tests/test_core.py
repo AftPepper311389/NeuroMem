@@ -150,3 +150,10 @@ def test_migrates_legacy_association_columns(tmp_path):
         """)
     engine = NeuroMem(str(path))
     assert "nodes" in engine.graph()
+
+
+def test_activation_does_not_seed_unrelated_recent_memories(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    engine.remember("A recent unrelated shopping note", importance=1.0)
+    engine.remember("Another unrelated reminder", importance=1.0)
+    assert engine.activate("quantum processor architecture") == []
