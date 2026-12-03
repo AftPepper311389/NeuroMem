@@ -444,35 +444,84 @@ class NeuroMem:
 
     def find_conflicts(self, *, namespace: str = "default",
                        max_memories: int = 200, min_subject_overlap: float = 0.5) -> dict:
-        """Find possible polarity conflicts; results are review candidates, not verdicts."""
+        """Find reviewable conflict candidates using polarity, values, time and context."""
         max_memories = max(2, min(int(max_memories), 500))
         min_subject_overlap = min(1.0, max(0.0, float(min_subject_overlap)))
-        negations = {"not", "no", "never", "without", "cannot", "can't",
-                     "禁止", "不", "没有", "并非", "不能", "未"}
+        negations = {"not", "no", "never", "without", "cannot", "can't", "isn't",
+                     "aren't", "禁止", "不", "没有", "并非", "不能", "未", "不是"}
+        stop = {"the", "is", "are", "was", "were", "be", "been", "being", "a",
+                "an", "of", "to", "in", "on", "for", "and", "or", "with", "this",
+                "that", "it", "as", "at", "by", "from", "has", "have", "had"}
         items = self.list_memories(namespace=namespace, limit=max_memories)
-        candidates = []
+        candidates, skipped_context, skipped_time = [], 0, 0
+
+        def polarity(text: str, terms: set[str]) -> bool:
+            return bool(terms & negations) or any(
+                marker in text.casefold() for marker in ("不", "没有", "并非", "不能", "未", "不是"))
+
+        def interval(item: Memory):
+            metadata = item.metadata or {}
+            start = str(metadata.get("valid_from") or "")
+            end = str(metadata.get("valid_to") or "9999-12-31")
+            years = re.findall(r"\b(?:19|20)\d{2}\b", item.content)
+            if years and not start:
+                start, end = years[-1] + "-01-01", years[-1] + "-12-31"
+            return start or "0000-01-01", end
+
         for index, left in enumerate(items):
             left_terms = _tokens(left.content)
-            left_negated = bool(left_terms & negations) or any(
-                marker in left.content.casefold() for marker in ("不", "没有", "并非", "不能", "未"))
+            left_subject = left_terms - stop - negations
             for right in items[index + 1:]:
                 right_terms = _tokens(right.content)
-                right_negated = bool(right_terms & negations) or any(
-                    marker in right.content.casefold() for marker in ("不", "没有", "并非", "不能", "未"))
-                if left_negated == right_negated:
-                    continue
-                shared = left_terms & right_terms
-                denominator = max(1, min(len(left_terms), len(right_terms)))
+                right_subject = right_terms - stop - negations
+                shared = left_subject & right_subject
+                denominator = max(1, min(len(left_subject), len(right_subject)))
                 overlap = len(shared) / denominator
-                if overlap >= min_subject_overlap and shared:
+                if not shared or overlap < min_subject_overlap:
+                    continue
+                left_meta, right_meta = left.metadata or {}, right.metadata or {}
+                context_keys = ("entity", "scope", "environment", "project")
+                differing = [key for key in context_keys
+                             if left_meta.get(key) and right_meta.get(key)
+                             and str(left_meta[key]).casefold() != str(right_meta[key]).casefold()]
+                if differing:
+                    skipped_context += 1
+                    continue
+                left_start, left_end = interval(left)
+                right_start, right_end = interval(right)
+                if left_end < right_start or right_end < left_start:
+                    skipped_time += 1
+                    continue
+                conflict_type = None
+                if polarity(left.content, left_terms) != polarity(right.content, right_terms):
+                    conflict_type = "opposing_polarity"
+                left_numbers = set(re.findall(r"(?<![a-z])\d+(?:\.\d+)?", left.content.casefold()))
+                right_numbers = set(re.findall(r"(?<![a-z])\d+(?:\.\d+)?", right.content.casefold()))
+                if conflict_type is None and left_numbers and right_numbers and left_numbers != right_numbers:
+                    conflict_type = "numeric_value_mismatch"
+                if conflict_type:
+                    score = round(min(1.0, 0.55 * overlap +
+                        0.25 * min(left.confidence, right.confidence) +
+                        0.20 * min(left.source_reliability, right.source_reliability)), 6)
                     candidates.append({
-                        "memory_a": {"id": left.id, "content": left.content},
-                        "memory_b": {"id": right.id, "content": right.content},
+                        "memory_a": {"id": left.id, "content": left.content,
+                                     "confidence": left.confidence, "source": left.source},
+                        "memory_b": {"id": right.id, "content": right.content,
+                                     "confidence": right.confidence, "source": right.source},
                         "subject_overlap": round(overlap, 6),
-                        "reason": "opposing_polarity_with_shared_terms",
+                        "conflict_type": conflict_type,
+                        "confidence": score,
+                        "temporal_scope": {"a": [left_start, left_end],
+                                           "b": [right_start, right_end]},
+                        "context": {key: left_meta.get(key) or right_meta.get(key)
+                                    for key in context_keys
+                                    if left_meta.get(key) or right_meta.get(key)},
+                        "reason": "shared_subject_with_incompatible_assertions",
                         "requires_review": True,
                     })
         return {"examined": len(items), "candidate_conflicts": len(candidates),
+                "skipped_context_mismatch": skipped_context,
+                "skipped_non_overlapping_time": skipped_time,
                 "candidates": candidates}
 
     def forget(self, memory_id: str, *, namespace: str = "default") -> bool:
