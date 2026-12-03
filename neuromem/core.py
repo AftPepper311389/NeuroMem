@@ -4,8 +4,11 @@ import math
 import os
 import re
 
+from .embeddings import EmbeddingProvider, cosine_similarity
 from .models import Memory, MemoryResult, utc_now
 from .storage import SQLiteStore
+
+MEMORY_TYPES = {"working", "episodic", "semantic", "procedural"}
 
 
 def _tokens(value: str) -> set[str]:
@@ -15,35 +18,45 @@ def _tokens(value: str) -> set[str]:
 class NeuroMem:
     """SQLite-backed memory engine shared by the SDK, MCP server, and REST API."""
 
-    def __init__(self, db_path: str | None = None, *, decay_half_life_days: float = 90.0):
+    def __init__(self, db_path: str | None = None, *, decay_half_life_days: float = 90.0,
+                 embedding_provider: EmbeddingProvider | None = None):
         self.store = SQLiteStore(db_path or os.getenv("NEUROMEM_DB", "neuromem.db"))
         self.decay_half_life_days = max(float(decay_half_life_days), 0.001)
+        self.embedding_provider = embedding_provider
 
     def remember(self, content: str, *, namespace: str = "default",
                  importance: float = 0.5, source: str | None = None,
-                 tags: list[str] | None = None, metadata: dict | None = None) -> Memory:
+                 tags: list[str] | None = None, metadata: dict | None = None,
+                 memory_type: str = "episodic") -> Memory:
         if not content or not content.strip():
             raise ValueError("Memory content must not be empty")
         if not namespace or not namespace.strip():
             raise ValueError("Namespace must not be empty")
+        if memory_type not in MEMORY_TYPES:
+            raise ValueError(f"memory_type must be one of: {', '.join(sorted(MEMORY_TYPES))}")
         importance = min(1.0, max(0.0, float(importance)))
         normalized = " ".join(content.split()).casefold()
-        # Repeated experiences reinforce an existing trace within the same namespace.
+        # Reinforce an identical trace instead of creating unbounded duplicates.
         for row in self.store.list(namespace, limit=500):
             if " ".join(row["content"].split()).casefold() == normalized:
                 existing = Memory.from_row(row)
-                existing.importance = min(1.0, existing.importance + (importance * 0.15))
+                existing.importance = min(1.0, existing.importance + importance * 0.15)
                 existing.updated_at = utc_now()
                 existing.tags = sorted(set(existing.tags) | set(tags or []))
                 existing.metadata.update(metadata or {})
                 existing.source = source or existing.source
+                if memory_type != "episodic":
+                    existing.memory_type = memory_type
+                if self.embedding_provider and not existing.embedding:
+                    existing.embedding = self.embedding_provider.embed(existing.content)
                 self.store.save(existing)
                 return existing
-        memory = Memory(content=content.strip(), namespace=namespace,
-                        importance=importance, source=source,
-                        tags=sorted(set(tags or [])), metadata=metadata or {})
-        self.store.save(memory)
-        return memory
+        embedding = self.embedding_provider.embed(content.strip()) if self.embedding_provider else None
+        item = Memory(content=content.strip(), namespace=namespace, importance=importance,
+                      source=source, tags=sorted(set(tags or [])), metadata=metadata or {},
+                      memory_type=memory_type, embedding=embedding)
+        self.store.save(item)
+        return item
 
     def get(self, memory_id: str, *, namespace: str = "default") -> Memory | None:
         row = self.store.get(memory_id)
@@ -52,65 +65,85 @@ class NeuroMem:
         return Memory.from_row(row)
 
     def recall(self, query: str, *, namespace: str = "default", limit: int = 10,
-               min_score: float = 0.0) -> list[MemoryResult]:
+               min_score: float = 0.0, memory_type: str | None = None) -> list[MemoryResult]:
+        if memory_type and memory_type not in MEMORY_TYPES:
+            raise ValueError(f"memory_type must be one of: {', '.join(sorted(MEMORY_TYPES))}")
         query_terms = _tokens(query)
+        query_vector = self.embedding_provider.embed(query) if self.embedding_provider and query.strip() else None
         now = datetime.now(timezone.utc)
         results = []
-        for row in self.store.list(namespace, limit=5000):
-            memory = Memory.from_row(row)
-            terms = _tokens(memory.content + " " + " ".join(memory.tags))
+        for row in self.store.list(namespace, limit=5000, memory_type=memory_type):
+            item = Memory.from_row(row)
+            terms = _tokens(item.content + " " + " ".join(item.tags))
             overlap = len(query_terms & terms) / max(1, len(query_terms))
-            phrase = 1.0 if query.strip() and query.casefold() in memory.content.casefold() else 0.0
+            phrase = float(bool(query.strip()) and query.casefold() in item.content.casefold())
+            semantic = cosine_similarity(query_vector, item.embedding) if query_vector else 0.0
             try:
-                age_days = max(0.0, (now - datetime.fromisoformat(memory.updated_at)).total_seconds() / 86400)
+                age = max(0.0, (now - datetime.fromisoformat(item.updated_at)).total_seconds() / 86400)
             except ValueError:
-                age_days = 0.0
-            recency = math.pow(0.5, age_days / self.decay_half_life_days)
-            score = (0.55 * overlap + 0.15 * phrase + 0.20 * memory.importance + 0.10 * recency)
+                age = 0.0
+            recency = math.pow(0.5, age / self.decay_half_life_days)
+            if query_vector:
+                score = 0.35 * overlap + 0.10 * phrase + 0.35 * semantic + 0.12 * item.importance + 0.08 * recency
+            else:
+                score = 0.55 * overlap + 0.15 * phrase + 0.20 * item.importance + 0.10 * recency
             if score >= min_score:
-                results.append(MemoryResult(memory, round(score, 6)))
-        results.sort(key=lambda item: item.score, reverse=True)
+                results.append(MemoryResult(item, round(score, 6)))
+        results.sort(key=lambda result: result.score, reverse=True)
         return results[:max(1, min(int(limit), 100))]
 
-    def list_memories(self, *, namespace: str = "default", limit: int = 100) -> list[Memory]:
-        return [Memory.from_row(row) for row in self.store.list(namespace, max(1, min(limit, 1000)))]
+    def list_memories(self, *, namespace: str = "default", limit: int = 100,
+                      memory_type: str | None = None) -> list[Memory]:
+        if memory_type and memory_type not in MEMORY_TYPES:
+            raise ValueError(f"memory_type must be one of: {', '.join(sorted(MEMORY_TYPES))}")
+        rows = self.store.list(namespace, max(1, min(limit, 1000)), memory_type=memory_type)
+        return [Memory.from_row(row) for row in rows]
+
+    def consolidate(self, *, namespace: str = "default", max_items: int = 500) -> dict:
+        """Promote high-importance episodic traces; original content is preserved."""
+        items = self.list_memories(namespace=namespace, limit=max(1, min(max_items, 1000)))
+        promoted = 0
+        for item in items:
+            if item.memory_type == "episodic" and item.importance >= 0.8:
+                item.memory_type = "semantic"
+                item.updated_at = utc_now()
+                self.store.save(item)
+                promoted += 1
+        return {"examined": len(items), "promoted": promoted}
 
     def associate(self, source_id: str, target_id: str, *, namespace: str = "default",
                   strength: float = 0.5) -> bool:
-        source = self.get(source_id, namespace=namespace)
-        target = self.get(target_id, namespace=namespace)
+        source, target = self.get(source_id, namespace=namespace), self.get(target_id, namespace=namespace)
         if not source or not target:
             return False
         if source_id == target_id:
             raise ValueError("A memory cannot be associated with itself")
-        self.store.add_association(source_id, target_id,
-                                   min(1.0, max(0.0, float(strength))), utc_now())
+        self.store.add_association(source_id, target_id, min(1.0, max(0.0, float(strength))), utc_now())
         return True
 
     def related(self, memory_id: str, *, namespace: str = "default") -> list[dict]:
         if not self.get(memory_id, namespace=namespace):
             return []
-        related = []
+        output = []
         for edge in self.store.associations(memory_id):
             other_id = edge["target_id"] if edge["source_id"] == memory_id else edge["source_id"]
             other = self.get(other_id, namespace=namespace)
             if other:
-                related.append({"memory": other.to_dict(), "strength": edge["strength"]})
-        return related
+                output.append({"memory": other.to_dict(), "strength": edge["strength"]})
+        return output
 
     def forget(self, memory_id: str, *, namespace: str = "default") -> bool:
         return self.store.delete(memory_id, namespace)
 
     def prune(self, *, namespace: str = "default", threshold: float = 0.05,
               older_than_days: float = 365.0) -> int:
-        now = datetime.now(timezone.utc)
-        removed = 0
-        for memory in self.list_memories(namespace=namespace, limit=1000):
+        now, removed = datetime.now(timezone.utc), 0
+        for item in self.list_memories(namespace=namespace, limit=1000):
             try:
-                age = (now - datetime.fromisoformat(memory.updated_at)).total_seconds() / 86400
+                age = (now - datetime.fromisoformat(item.updated_at)).total_seconds() / 86400
             except ValueError:
                 continue
-            effective = memory.importance * math.pow(0.5, max(0, age) / self.decay_half_life_days)
+            effective = item.importance * math.pow(0.5, max(0, age) / self.decay_half_life_days)
             if age >= older_than_days and effective < threshold:
-                removed += int(self.forget(memory.id, namespace=namespace))
+                removed += int(self.forget(item.id, namespace=namespace))
         return removed
