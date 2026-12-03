@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS associations (
     relation_type TEXT NOT NULL DEFAULT 'related',
     activation_count INTEGER NOT NULL DEFAULT 0,
     last_activated_at TEXT,
+    last_decay_at TEXT,
     PRIMARY KEY (source_id, target_id),
     FOREIGN KEY(source_id) REFERENCES memories(id) ON DELETE CASCADE,
     FOREIGN KEY(target_id) REFERENCES memories(id) ON DELETE CASCADE
@@ -63,6 +64,7 @@ class SQLiteStore:
                 "relation_type": "ALTER TABLE associations ADD COLUMN relation_type TEXT NOT NULL DEFAULT 'related'",
                 "activation_count": "ALTER TABLE associations ADD COLUMN activation_count INTEGER NOT NULL DEFAULT 0",
                 "last_activated_at": "ALTER TABLE associations ADD COLUMN last_activated_at TEXT",
+                "last_decay_at": "ALTER TABLE associations ADD COLUMN last_decay_at TEXT",
             }
             for name, statement in migrations.items():
                 if name not in edge_columns:
@@ -165,6 +167,16 @@ class SQLiteStore:
                 (new_strength, activated_at, edge["source_id"], edge["target_id"]),
             )
         return True
+
+
+    def decay_association(self, source_id: str, target_id: str, strength: float,
+                          decayed_at: str):
+        with self.connect() as db:
+            db.execute(
+                """UPDATE associations SET strength=?, last_decay_at=?
+                WHERE source_id=? AND target_id=?""",
+                (min(1.0, max(0.0, strength)), decayed_at, source_id, target_id),
+            )
 
     def graph(self, namespace: str, limit: int = 500):
         with self.connect() as db:
