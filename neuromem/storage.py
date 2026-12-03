@@ -134,7 +134,7 @@ class SQLiteStore:
                 (namespace, normalized_content),
             ).fetchone()
 
-    def search_candidates(self, namespace: str, terms: list[str], limit: int = 2000,
+    def search_candidates(self, namespace: str, terms, limit: int = 2000,
                           memory_type: str | None = None):
         """Fetch lexical matches plus a small recent candidate window for semantic ranking."""
         limit = max(1, min(int(limit), 5000))
