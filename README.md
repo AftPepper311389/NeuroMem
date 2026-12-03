@@ -36,6 +36,10 @@ Memory records include namespace, importance, source, tags, metadata, timestamps
 - Hebbian-style reinforcement for existing edges whose endpoints co-activate.
 - Incremental half-life decay for inactive associations.
 - Deterministic, bounded memory replay and a combined maintenance cycle.
+- Association quality audits with explainable warning reasons.
+- Explicit low-quality edge pruning with dry-run and confirmation safeguards.
+- Candidate contradiction detection for human review; no automatic fact overwrites.
+- Visualization-ready graph snapshots with node degree and graph statistics.
 - Basic consolidation of high-importance episodic memories.
 - Configurable decay ranking and explicit forgetting.
 - Namespace isolation for users, agents, and projects.
@@ -78,7 +82,11 @@ project = memory.remember("The project exposes a REST API", namespace="agent:alp
 memory.associate(fact.id, project.id, namespace="agent:alpha", strength=0.85, relation_type="uses")
 activated = memory.activate("What is the project architecture?", namespace="agent:alpha", seed_limit=1, max_hops=2)
 print([item.to_dict() for item in activated])
-print(memory.graph(namespace="agent:alpha"))
+print(memory.graph(namespace="agent:alpha"))  # nodes, edges, degrees, and graph stats
+print(memory.audit_associations(namespace="agent:alpha"))
+print(memory.find_conflicts(namespace="agent:alpha"))  # review candidates only
+# Preview only; actual edge deletion needs dry_run=False and confirm=True.
+print(memory.prune_associations(namespace="agent:alpha"))
 
 # Explicit graph learning and maintenance (safe, bounded operations)
 print(memory.discover_associations(namespace="agent:alpha", min_similarity=0.45))
@@ -125,7 +133,10 @@ curl -X POST http://127.0.0.1:8000/v1/recall \
 ### Graph REST endpoints
 
 - `POST /v1/activate` — recall seed memories and spread activation through associations.
-- `GET /v1/graph` — return a bounded node/edge snapshot for visualization.
+- `GET /v1/graph` — return a bounded visualization-ready node/edge snapshot and graph statistics.
+- `POST /v1/associations/audit` — report weak or suspicious links without changing data.
+- `POST /v1/associations/prune` — preview or explicitly confirm low-quality edge removal.
+- `POST /v1/conflicts/scan` — find possible opposing-polarity memory pairs for review.
 - `POST /v1/associations/discover` — discover similar memories and create typed edges.
 - `POST /v1/associations/decay` — apply incremental edge half-life decay.
 - `POST /v1/replay` — replay important memories and strengthen existing links.
@@ -139,7 +150,7 @@ Start with:
 neuromem-mcp
 ```
 
-The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associate`, `related`, `activate`, `memory_graph`, `discover_associations`, `decay_associations`, `replay`, `sleep_cycle`, `consolidate`, and `forget`.
+The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associate`, `related`, `activate`, `memory_graph`, `discover_associations`, `decay_associations`, `replay`, `sleep_cycle`, `audit_associations`, `prune_associations`, `find_conflicts`, `consolidate`, and `forget`.
 
 ## Configuration
 
@@ -151,7 +162,7 @@ The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associat
 
 ## Current limitations
 
-The default retrieval mode is lexical, not semantic. True semantic ranking requires an explicitly configured embedding provider. The consolidation rule is deliberately conservative and promotes high-importance episodic traces. The maintenance cycle is a deterministic engineering heuristic, not a neuroscience-validated sleep model. Automatic discovery is bounded and uses token overlap unless embeddings are configured; Hebbian-style reinforcement only adjusts existing edges whose endpoints co-activate. Automated conflict resolution and production authentication remain future work.
+The default retrieval mode is lexical, not semantic. True semantic ranking requires an explicitly configured embedding provider. The consolidation rule is deliberately conservative and promotes high-importance episodic traces. The maintenance cycle is a deterministic engineering heuristic, not a neuroscience-validated sleep model. Automatic discovery is bounded and uses token overlap unless embeddings are configured; Hebbian-style reinforcement only adjusts existing edges whose endpoints co-activate. Conflict scanning is a conservative polarity heuristic and returns candidates for human review; it does not establish logical contradiction or overwrite facts. Edge pruning is explicit and requires confirmation. A dedicated interactive graph frontend and production authentication remain future work.
 
 ## Security
 
