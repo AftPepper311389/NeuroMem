@@ -528,7 +528,7 @@ class NeuroMem:
                         "context": {key: left_meta.get(key) or right_meta.get(key)
                                     for key in context_keys
                                     if left_meta.get(key) or right_meta.get(key)},
-                        "reason": "shared_subject_with_incompatible_assertions",
+                        "reason": ("opposing_polarity_with_shared_terms" if conflict_type == "opposing_polarity" else "numeric_value_mismatch_with_shared_subject"),
                         "requires_review": True,
                     })
         return {"examined": len(items), "candidate_conflicts": len(candidates),
