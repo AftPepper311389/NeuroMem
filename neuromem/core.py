@@ -12,7 +12,15 @@ MEMORY_TYPES = {"working", "episodic", "semantic", "procedural"}
 
 
 def _tokens(value: str) -> set[str]:
-    return {t for t in re.findall(r"[\w'-]+", value.lower()) if len(t) > 1}
+    lowered = value.casefold()
+    tokens = {token for token in re.findall(r"[a-z0-9][a-z0-9'-]*", lowered)
+              if len(token) > 1}
+    for chunk in re.findall(r"[\u4e00-\u9fff]+", lowered):
+        if len(chunk) == 1:
+            tokens.add(chunk)
+        else:
+            tokens.update(chunk[index:index + 2] for index in range(len(chunk) - 1))
+    return tokens
 
 
 class NeuroMem:
