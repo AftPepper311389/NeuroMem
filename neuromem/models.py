@@ -16,23 +16,31 @@ class Memory:
     namespace: str = "default"
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     importance: float = 0.5
+    memory_type: str = "episodic"
     created_at: str = field(default_factory=utc_now)
     updated_at: str = field(default_factory=utc_now)
     source: str | None = None
     tags: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    embedding: list[float] | None = None
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    def to_dict(self, *, include_embedding: bool = False) -> dict[str, Any]:
+        data = asdict(self)
+        if not include_embedding:
+            data.pop("embedding", None)
+        return data
 
     @classmethod
     def from_row(cls, row: Any) -> "Memory":
+        keys = set(row.keys())
         return cls(
             id=row["id"], content=row["content"], namespace=row["namespace"],
-            importance=row["importance"], created_at=row["created_at"],
-            updated_at=row["updated_at"], source=row["source"],
-            tags=json.loads(row["tags"] or "[]"),
+            importance=row["importance"],
+            memory_type=row["memory_type"] if "memory_type" in keys else "episodic",
+            created_at=row["created_at"], updated_at=row["updated_at"],
+            source=row["source"], tags=json.loads(row["tags"] or "[]"),
             metadata=json.loads(row["metadata"] or "{}"),
+            embedding=json.loads(row["embedding"]) if "embedding" in keys and row["embedding"] else None,
         )
 
 
