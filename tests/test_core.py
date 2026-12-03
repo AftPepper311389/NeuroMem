@@ -157,3 +157,66 @@ def test_activation_does_not_seed_unrelated_recent_memories(tmp_path):
     engine.remember("A recent unrelated shopping note", importance=1.0)
     engine.remember("Another unrelated reminder", importance=1.0)
     assert engine.activate("quantum processor architecture") == []
+
+
+def test_discover_associations_uses_similarity_and_namespace_scope(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    a = engine.remember("Python SQLite database storage", namespace="alpha")
+    b = engine.remember("SQLite database persistence with Python", namespace="alpha")
+    hidden = engine.remember("Python SQLite database", namespace="beta")
+    result = engine.discover_associations(namespace="alpha", min_similarity=0.3)
+    assert result["created"] == 1
+    assert engine.related(a.id, namespace="alpha")[0]["memory"]["id"] == b.id
+    assert engine.related(hidden.id, namespace="beta") == []
+
+
+def test_coactivation_reinforces_existing_association(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    seed = engine.remember("Python project architecture", importance=0.9)
+    neighbor = engine.remember("Python project database design", importance=0.2)
+    engine.associate(seed.id, neighbor.id, strength=0.4)
+    engine.activate("Python project", seed_limit=2, max_hops=1, decay=0.9, hebbian_rate=0.05)
+    edge = engine.store.association_between(seed.id, neighbor.id)
+    assert edge["strength"] > 0.4
+    assert edge["activation_count"] >= 1
+
+
+def test_association_decay_is_incremental_not_compounded(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    import sqlite3
+    path = tmp_path / "memory.db"
+    engine = NeuroMem(str(path))
+    a = engine.remember("Memory A")
+    b = engine.remember("Memory B")
+    engine.associate(a.id, b.id, strength=0.8)
+    old = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE associations SET last_activated_at=NULL, last_decay_at=? WHERE source_id=? AND target_id=?",
+                   (old, a.id, b.id))
+    engine.decay_associations(half_life_days=1)
+    first = engine.store.association_between(a.id, b.id)["strength"]
+    assert first == pytest.approx(0.4, rel=0.03)
+    engine.decay_associations(half_life_days=1)
+    second = engine.store.association_between(a.id, b.id)["strength"]
+    assert second == pytest.approx(first, rel=0.03)
+
+
+def test_replay_reinforces_only_edges_inside_selected_set(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    a = engine.remember("Important memory A", importance=0.95)
+    b = engine.remember("Important memory B", importance=0.9)
+    c = engine.remember("Low priority memory C", importance=0.1)
+    engine.associate(a.id, b.id, strength=0.5)
+    engine.associate(a.id, c.id, strength=0.5)
+    result = engine.replay(max_memories=2, reinforcement=0.05)
+    assert result["edges_strengthened"] == 1
+    assert engine.store.association_between(a.id, b.id)["strength"] == pytest.approx(0.55)
+    assert engine.store.association_between(a.id, c.id)["strength"] == pytest.approx(0.5)
+
+
+def test_sleep_cycle_returns_separate_maintenance_results(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    engine.remember("Important episode", importance=0.95)
+    result = engine.sleep_cycle()
+    assert set(result) == {"replay", "decay", "consolidation"}
+    assert result["consolidation"]["promoted"] == 1
