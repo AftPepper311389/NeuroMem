@@ -14,10 +14,12 @@ memory = NeuroMem(os.getenv("NEUROMEM_DB", "neuromem.db"))
 @mcp.tool()
 def remember(content: str, namespace: str = "default", importance: float = 0.5,
              source: str | None = None, tags: list[str] | None = None,
-             memory_type: str = "episodic") -> dict:
+             memory_type: str = "episodic", confidence: float = 0.5,
+             source_reliability: float = 0.5) -> dict:
     """Store a working, episodic, semantic, or procedural memory."""
     return memory.remember(content, namespace=namespace, importance=importance,
-                           source=source, tags=tags, memory_type=memory_type).to_dict()
+                           source=source, tags=tags, memory_type=memory_type,
+                           confidence=confidence, source_reliability=source_reliability).to_dict()
 
 
 @mcp.tool()
@@ -116,6 +118,16 @@ def prune_associations(namespace: str = "default", max_quality_score: float = 0.
     return memory.prune_associations(namespace=namespace,
                                      max_quality_score=max_quality_score,
                                      dry_run=dry_run, confirm=confirm, limit=limit)
+
+
+
+@mcp.tool()
+def record_evidence(memory_id: str, namespace: str = "default", supports: bool = True,
+                    source_reliability: float = 0.7, weight: float = 1.0) -> dict:
+    """Record a supporting or challenging evidence item for a memory."""
+    result = memory.record_evidence(memory_id, namespace=namespace, supports=supports,
+                                    source_reliability=source_reliability, weight=weight)
+    return result or {"error": "Memory not found"}
 
 
 @mcp.tool()
