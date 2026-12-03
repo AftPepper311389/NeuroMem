@@ -270,15 +270,23 @@ class NeuroMem:
         max_edges = max(1, min(int(max_edges), 8000))
         now = datetime.now(timezone.utc)
         _, edges = self.store.graph(namespace, max(1, max_edges // 4))
-        decayed = removed = 0
+        decayed = weak_edges = 0
         for edge in edges[:max_edges]:
-            stamp = edge["last_activated_at"] or edge["last_decay_at"] or edge["created_at"]
-            try:
-                previous = datetime.fromisoformat(stamp)
-                if previous.tzinfo is None:
-                    previous = previous.replace(tzinfo=timezone.utc)
-            except (TypeError, ValueError):
+            stamps = [edge["created_at"], edge["last_activated_at"], edge["last_decay_at"]]
+            parsed = []
+            for stamp in stamps:
+                if not stamp:
+                    continue
+                try:
+                    value = datetime.fromisoformat(stamp)
+                    if value.tzinfo is None:
+                        value = value.replace(tzinfo=timezone.utc)
+                    parsed.append(value)
+                except (TypeError, ValueError):
+                    continue
+            if not parsed:
                 continue
+            previous = max(parsed)
             elapsed_days = max(0.0, (now - previous).total_seconds() / 86400)
             if elapsed_days <= 0:
                 continue
@@ -287,9 +295,9 @@ class NeuroMem:
             decayed += 1
             if new_strength < min_strength:
                 # Keep the edge; pruning is a separate, explicit operation.
-                removed += 0
+                weak_edges += 1
         return {"examined": len(edges[:max_edges]), "decayed": decayed,
-                "below_min_strength": removed}
+                "below_min_strength": weak_edges}
 
     def replay(self, *, namespace: str = "default", max_memories: int = 50,
                reinforcement: float = 0.01) -> dict:
