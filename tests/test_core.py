@@ -91,3 +91,62 @@ def test_migrates_legacy_database(tmp_path):
     assert migrated is not None
     assert migrated.content == "Old memory"
     assert migrated.memory_type == "episodic"
+
+
+def test_spreading_activation_retrieves_associated_memory(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    seed = engine.remember("Python project architecture", importance=0.9)
+    neighbor = engine.remember("The database engine is PostgreSQL", importance=0.1)
+    assert engine.associate(seed.id, neighbor.id, strength=0.9, relation_type="uses")
+    results = engine.activate("Python project", seed_limit=1, max_hops=2, decay=0.8)
+    ids = [item.memory.id for item in results]
+    assert seed.id in ids and neighbor.id in ids
+    assert engine.related(seed.id)[0]["relation_type"] == "uses"
+    assert engine.related(seed.id)[0]["activation_count"] >= 1
+
+
+def test_spreading_activation_is_namespace_isolated(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    seed = engine.remember("Python workspace", namespace="alpha", importance=0.9)
+    hidden = engine.remember("Secret unrelated fact", namespace="beta", importance=0.9)
+    assert engine.associate(seed.id, hidden.id, namespace="alpha") is False
+    graph = engine.graph(namespace="alpha")
+    assert {node["id"] for node in graph["nodes"]} == {seed.id}
+    assert all(hidden.id not in (edge["source"], edge["target"]) for edge in graph["edges"])
+
+
+def test_spreading_activation_handles_cycles_and_limits(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    a = engine.remember("Python task memory", importance=0.9)
+    b = engine.remember("Compiler configuration", importance=0.2)
+    c = engine.remember("Build system notes", importance=0.2)
+    engine.associate(a.id, b.id, strength=0.9)
+    engine.associate(b.id, c.id, strength=0.9)
+    engine.associate(c.id, a.id, strength=0.9)
+    results = engine.activate("Python task", seed_limit=1, max_hops=5, decay=0.8, limit=10)
+    ids = [item.memory.id for item in results]
+    assert len(ids) == len(set(ids))
+    assert set(ids) == {a.id, b.id, c.id}
+    assert len(engine.graph()["edges"]) == 3
+
+
+def test_migrates_legacy_association_columns(tmp_path):
+    import sqlite3
+    path = tmp_path / "legacy_edges.db"
+    with sqlite3.connect(path) as db:
+        db.execute("""
+            CREATE TABLE memories (
+                id TEXT PRIMARY KEY, content TEXT NOT NULL, namespace TEXT NOT NULL,
+                importance REAL NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                source TEXT, tags TEXT NOT NULL DEFAULT '[]', metadata TEXT NOT NULL DEFAULT '{}'
+            )
+        """)
+        db.execute("""
+            CREATE TABLE associations (
+                source_id TEXT NOT NULL, target_id TEXT NOT NULL,
+                strength REAL NOT NULL DEFAULT 0.5, created_at TEXT NOT NULL,
+                PRIMARY KEY (source_id, target_id)
+            )
+        """)
+    engine = NeuroMem(str(path))
+    assert "nodes" in engine.graph()
