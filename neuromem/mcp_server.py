@@ -98,6 +98,34 @@ def sleep_cycle(namespace: str = "default", max_memories: int = 50,
                               reinforcement=reinforcement)
 
 
+
+@mcp.tool()
+def audit_associations(namespace: str = "default", limit: int = 2000,
+                       weak_strength: float = 0.15, low_similarity: float = 0.08) -> dict:
+    """Audit graph edges and report weak or low-similarity links without modifying data."""
+    return memory.audit_associations(namespace=namespace, limit=limit,
+                                     weak_strength=weak_strength,
+                                     low_similarity=low_similarity)
+
+
+@mcp.tool()
+def prune_associations(namespace: str = "default", max_quality_score: float = 0.12,
+                       dry_run: bool = True, confirm: bool = False,
+                       limit: int = 2000) -> dict:
+    """Preview low-quality edge removal; actual deletion requires dry_run=False and confirm=True."""
+    return memory.prune_associations(namespace=namespace,
+                                     max_quality_score=max_quality_score,
+                                     dry_run=dry_run, confirm=confirm, limit=limit)
+
+
+@mcp.tool()
+def find_conflicts(namespace: str = "default", max_memories: int = 200,
+                   min_subject_overlap: float = 0.5) -> dict:
+    """Find possible opposing-polarity memory pairs for human review."""
+    return memory.find_conflicts(namespace=namespace, max_memories=max_memories,
+                                 min_subject_overlap=min_subject_overlap)
+
+
 @mcp.tool()
 def consolidate(namespace: str = "default", max_items: int = 500) -> dict:
     """Promote high-importance episodic traces into semantic memory."""
