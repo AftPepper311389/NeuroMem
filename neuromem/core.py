@@ -27,7 +27,8 @@ class NeuroMem:
     def remember(self, content: str, *, namespace: str = "default",
                  importance: float = 0.5, source: str | None = None,
                  tags: list[str] | None = None, metadata: dict | None = None,
-                 memory_type: str = "episodic") -> Memory:
+                 memory_type: str = "episodic", confidence: float = 0.5,
+                 source_reliability: float = 0.5) -> Memory:
         if not content or not content.strip():
             raise ValueError("Memory content must not be empty")
         if not namespace or not namespace.strip():
@@ -36,11 +37,16 @@ class NeuroMem:
             raise ValueError(f"memory_type must be one of: {', '.join(sorted(MEMORY_TYPES))}")
         importance = min(1.0, max(0.0, float(importance)))
         normalized = " ".join(content.split()).casefold()
-        # Reinforce an identical trace instead of creating unbounded duplicates.
-        for row in self.store.list(namespace, limit=500):
-            if " ".join(row["content"].split()).casefold() == normalized:
+        confidence = min(1.0, max(0.0, float(confidence)))
+        source_reliability = min(1.0, max(0.0, float(source_reliability)))
+        # Indexed exact-normalized lookup avoids scanning recent records on every write.
+        duplicate = self.store.find_duplicate(namespace, normalized)
+        if duplicate is not None:
+            row = duplicate
                 existing = Memory.from_row(row)
                 existing.importance = min(1.0, existing.importance + importance * 0.15)
+                existing.confidence = max(existing.confidence, confidence)
+                existing.source_reliability = max(existing.source_reliability, source_reliability)
                 existing.updated_at = utc_now()
                 existing.tags = sorted(set(existing.tags) | set(tags or []))
                 existing.metadata.update(metadata or {})
@@ -53,6 +59,7 @@ class NeuroMem:
                 return existing
         embedding = self.embedding_provider.embed(content.strip()) if self.embedding_provider else None
         item = Memory(content=content.strip(), namespace=namespace, importance=importance,
+                      confidence=confidence, source_reliability=source_reliability,
                       source=source, tags=sorted(set(tags or [])), metadata=metadata or {},
                       memory_type=memory_type, embedding=embedding)
         self.store.save(item)
@@ -72,7 +79,8 @@ class NeuroMem:
         query_vector = self.embedding_provider.embed(query) if self.embedding_provider and query.strip() else None
         now = datetime.now(timezone.utc)
         results = []
-        for row in self.store.list(namespace, limit=5000, memory_type=memory_type):
+        for row in self.store.search_candidates(namespace, sorted(query_terms), limit=2000,
+                                                memory_type=memory_type):
             item = Memory.from_row(row)
             terms = _tokens(item.content + " " + " ".join(item.tags))
             overlap = len(query_terms & terms) / max(1, len(query_terms))
@@ -83,10 +91,13 @@ class NeuroMem:
             except ValueError:
                 age = 0.0
             recency = math.pow(0.5, age / self.decay_half_life_days)
+            trust = 0.65 * item.confidence + 0.35 * item.source_reliability
+            trust = min(1.0, max(0.0, trust)) * (0.8 + 0.2 * recency)
             if query_vector:
-                score = 0.35 * overlap + 0.10 * phrase + 0.35 * semantic + 0.12 * item.importance + 0.08 * recency
+                base_score = 0.33 * overlap + 0.10 * phrase + 0.33 * semantic + 0.12 * item.importance + 0.07 * recency
             else:
-                score = 0.55 * overlap + 0.15 * phrase + 0.20 * item.importance + 0.10 * recency
+                base_score = 0.52 * overlap + 0.14 * phrase + 0.19 * item.importance + 0.10 * recency
+            score = 0.88 * base_score + 0.12 * trust
             if score >= min_score:
                 results.append(MemoryResult(item, round(score, 6)))
         results.sort(key=lambda result: result.score, reverse=True)
@@ -98,6 +109,29 @@ class NeuroMem:
             raise ValueError(f"memory_type must be one of: {', '.join(sorted(MEMORY_TYPES))}")
         rows = self.store.list(namespace, max(1, min(limit, 1000)), memory_type=memory_type)
         return [Memory.from_row(row) for row in rows]
+
+
+    def record_evidence(self, memory_id: str, *, namespace: str = "default",
+                        supports: bool = True, source_reliability: float = 0.7,
+                        weight: float = 1.0) -> dict | None:
+        """Record a provenance-weighted confirmation or challenge for a memory."""
+        item = self.get(memory_id, namespace=namespace)
+        if item is None:
+            return None
+        reliability = min(1.0, max(0.0, float(source_reliability)))
+        weight = min(10.0, max(0.01, float(weight)))
+        evidence_weight = reliability * weight
+        target = 1.0 if supports else 0.0
+        prior_weight = max(1.0, float(item.confirmation_count))
+        updated = ((item.confidence * prior_weight) + target * evidence_weight) / (
+            prior_weight + evidence_weight)
+        count = item.confirmation_count + 1
+        blended_reliability = ((item.source_reliability * prior_weight) +
+                               reliability * evidence_weight) / (prior_weight + evidence_weight)
+        self.store.update_confidence(memory_id, namespace, updated,
+                                     blended_reliability, count)
+        refreshed = self.get(memory_id, namespace=namespace)
+        return refreshed.to_dict() if refreshed else None
 
     def consolidate(self, *, namespace: str = "default", max_items: int = 500) -> dict:
         """Promote high-importance episodic traces; original content is preserved."""
@@ -128,13 +162,16 @@ class NeuroMem:
         if not self.get(memory_id, namespace=namespace):
             return []
         output = []
-        for edge in self.store.associations(memory_id):
-            other_id = edge["target_id"] if edge["source_id"] == memory_id else edge["source_id"]
-            other = self.get(other_id, namespace=namespace)
-            if other:
-                output.append({"memory": other.to_dict(), "strength": edge["strength"],
-                               "relation_type": edge["relation_type"],
-                               "activation_count": edge["activation_count"]})
+        for row in self.store.related_memories(memory_id, namespace):
+            other = Memory.from_row({
+                key: row[key] for key in ("id", "content", "namespace", "importance",
+                    "created_at", "updated_at", "source", "tags", "metadata",
+                    "memory_type", "embedding", "confidence", "source_reliability",
+                    "confirmation_count")
+            })
+            output.append({"memory": other.to_dict(), "strength": row["strength"],
+                           "relation_type": row["relation_type"],
+                           "activation_count": row["activation_count"]})
         return output
 
 
@@ -233,7 +270,7 @@ class NeuroMem:
         graph_nodes = [{
             "id": row["id"], "content": row["content"],
             "memory_type": row["memory_type"], "importance": row["importance"],
-            "degree": degrees.get(row["id"], 0),
+            "confidence": row["confidence"], "degree": degrees.get(row["id"], 0),
         } for row in nodes]
         return {
             "namespace": namespace,
