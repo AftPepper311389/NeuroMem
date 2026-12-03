@@ -220,3 +220,58 @@ def test_sleep_cycle_returns_separate_maintenance_results(tmp_path):
     result = engine.sleep_cycle()
     assert set(result) == {"replay", "decay", "consolidation"}
     assert result["consolidation"]["promoted"] == 1
+
+
+def test_association_audit_flags_weak_edges_without_mutating(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    a = engine.remember("The server runs PostgreSQL", namespace="team")
+    b = engine.remember("A bicycle is parked outside", namespace="team")
+    engine.associate(a.id, b.id, namespace="team", strength=0.05)
+    report = engine.audit_associations(namespace="team")
+    assert report["examined"] == 1
+    assert report["flagged"] == 1
+    assert "weak_strength" in report["findings"][0]["reasons"]
+    assert engine.store.association_between(a.id, b.id) is not None
+
+
+def test_association_pruning_requires_explicit_confirmation(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    a = engine.remember("Memory about astronomy")
+    b = engine.remember("Memory about cooking")
+    engine.associate(a.id, b.id, strength=0.01)
+    preview = engine.prune_associations(max_quality_score=0.2)
+    assert preview["candidates"] == 1 and preview["removed"] == 0
+    assert engine.store.association_between(a.id, b.id) is not None
+    blocked = engine.prune_associations(max_quality_score=0.2, dry_run=False, confirm=False)
+    assert blocked["removed"] == 0
+    removed = engine.prune_associations(max_quality_score=0.2, dry_run=False, confirm=True)
+    assert removed["removed"] == 1
+    assert engine.store.association_between(a.id, b.id) is None
+
+
+def test_association_audit_and_pruning_are_namespace_scoped(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    a = engine.remember("Alpha memory one", namespace="alpha")
+    b = engine.remember("Beta memory two", namespace="beta")
+    assert engine.associate(a.id, b.id, namespace="alpha") is False
+    assert engine.audit_associations(namespace="alpha")["examined"] == 0
+    assert engine.prune_associations(namespace="alpha", dry_run=False, confirm=True)["removed"] == 0
+
+
+def test_conflict_scan_reports_opposing_polarity_candidates(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    engine.remember("The production server is enabled", namespace="ops")
+    engine.remember("The production server is not enabled", namespace="ops")
+    engine.remember("The office coffee machine is broken", namespace="ops")
+    result = engine.find_conflicts(namespace="ops", min_subject_overlap=0.5)
+    assert result["candidate_conflicts"] == 1
+    candidate = result["candidates"][0]
+    assert candidate["requires_review"] is True
+    assert candidate["reason"] == "opposing_polarity_with_shared_terms"
+
+
+def test_conflict_scan_does_not_cross_namespaces(tmp_path):
+    engine = NeuroMem(str(tmp_path / "memory.db"))
+    engine.remember("The server is enabled", namespace="alpha")
+    engine.remember("The server is not enabled", namespace="beta")
+    assert engine.find_conflicts(namespace="alpha")["candidate_conflicts"] == 0
