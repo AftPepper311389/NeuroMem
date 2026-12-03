@@ -4,4 +4,4 @@ from .embeddings import SentenceTransformerProvider
 from .models import Memory
 
 __all__ = ["NeuroMem", "Memory", "SentenceTransformerProvider"]
-__version__ = "0.3.0"
+__version__ = "0.4.0"
