@@ -1,16 +1,14 @@
 """Optional FastAPI interface."""
 import os
-
 try:
     from fastapi import FastAPI, HTTPException
     from pydantic import BaseModel, Field
-except ImportError as exc:  # pragma: no cover
-    raise ImportError("Install NeuroMem with: pip install 'neuromem[api]'") from exc
+except ImportError as exc:
+    raise ImportError("Install with: pip install 'neuromem[api]'") from exc
 
-from .core import NeuroMem
+from .core import MEMORY_TYPES, NeuroMem
 
-app = FastAPI(title="NeuroMem API", version="0.1.0",
-              description="Model-agnostic biologically inspired AI memory service.")
+app = FastAPI(title="NeuroMem API", version="0.2.0")
 memory = NeuroMem()
 
 
@@ -19,8 +17,9 @@ class RememberRequest(BaseModel):
     namespace: str = "default"
     importance: float = Field(default=0.5, ge=0, le=1)
     source: str | None = None
-    tags: list[str] = []
-    metadata: dict = {}
+    tags: list[str] = Field(default_factory=list)
+    metadata: dict = Field(default_factory=dict)
+    memory_type: str = "episodic"
 
 
 class RecallRequest(BaseModel):
@@ -28,6 +27,7 @@ class RecallRequest(BaseModel):
     namespace: str = "default"
     limit: int = Field(default=10, ge=1, le=100)
     min_score: float = Field(default=0, ge=0)
+    memory_type: str | None = None
 
 
 class AssociateRequest(BaseModel):
@@ -39,26 +39,36 @@ class AssociateRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "neuromem"}
+    return {"status": "ok", "service": "neuromem", "version": "0.2.0"}
+
+
+@app.get("/v1/memory-types")
+def memory_types():
+    return {"types": sorted(MEMORY_TYPES)}
 
 
 @app.post("/v1/memories")
 def remember(request: RememberRequest):
     try:
-        item = memory.remember(**request.model_dump())
-        return item.to_dict()
+        return memory.remember(**request.model_dump()).to_dict()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/v1/recall")
 def recall(request: RecallRequest):
-    return [item.to_dict() for item in memory.recall(**request.model_dump())]
+    try:
+        return [item.to_dict() for item in memory.recall(**request.model_dump())]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/v1/memories")
-def list_memories(namespace: str = "default", limit: int = 100):
-    return [item.to_dict() for item in memory.list_memories(namespace=namespace, limit=limit)]
+def list_memories(namespace: str = "default", limit: int = 100, memory_type: str | None = None):
+    try:
+        return [item.to_dict() for item in memory.list_memories(namespace=namespace, limit=limit, memory_type=memory_type)]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/v1/memories/{memory_id}")
@@ -88,6 +98,11 @@ def related(memory_id: str, namespace: str = "default"):
     if memory.get(memory_id, namespace=namespace) is None:
         raise HTTPException(status_code=404, detail="Memory not found")
     return memory.related(memory_id, namespace=namespace)
+
+
+@app.post("/v1/consolidate")
+def consolidate(namespace: str = "default", max_items: int = 500):
+    return memory.consolidate(namespace=namespace, max_items=max_items)
 
 
 def run():
