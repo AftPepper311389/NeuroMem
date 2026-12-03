@@ -168,10 +168,12 @@ class NeuroMem:
                     other_id = target_id if source_id == current_id else source_id
                     edge_key = (min(source_id, target_id), max(source_id, target_id))
                     other = self.get(other_id, namespace=namespace)
-                    if other is None or edge_key in visited_edges:
+                    if other is None:
                         continue
-                    visited_edges.add(edge_key)
                     propagated = current_activation * float(edge["strength"]) * decay
+                    if propagated >= threshold and edge_key not in visited_edges:
+                        visited_edges.add(edge_key)
+                        self.store.activate_association(source_id, target_id, utc_now())
                     if propagated < threshold or propagated <= activations.get(other_id, 0.0):
                         continue
                     activations[other_id] = min(1.0, propagated)
@@ -179,7 +181,6 @@ class NeuroMem:
                     combined = min(1.0, base + activation_weight * activations[other_id])
                     best_by_id[other_id] = MemoryResult(other, round(combined, 6))
                     next_frontier.append((other_id, activations[other_id]))
-                    self.store.activate_association(source_id, target_id, utc_now())
             frontier = next_frontier
             if not frontier:
                 break
