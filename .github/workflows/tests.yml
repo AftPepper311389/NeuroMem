@@ -21,14 +21,16 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
     steps:
-      # Fetch the branch ref rather than the event SHA. This avoids the
-      # "couldn't find remote ref <sha>" failure observed with the API-created
-      # commit refs in this repository's Actions environment.
-      - name: Checkout main branch
-        uses: actions/checkout@v4
-        with:
-          ref: refs/heads/main
-          fetch-depth: 1
+      # Git checkout currently fails against this repository with
+      # "mismatched algorithms: client sha1; server sha256".
+      # Download GitHub's source archive instead of using the Git protocol.
+      - name: Download source snapshot
+        run: |
+          curl --fail --location --retry 3 \
+            --output "$RUNNER_TEMP/neuromem-source.tar.gz" \
+            "https://api.github.com/repos/AftPepper311389/NeuroMem/tarball/main"
+          tar -xzf "$RUNNER_TEMP/neuromem-source.tar.gz" \
+            --strip-components=1 -C "$GITHUB_WORKSPACE"
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
