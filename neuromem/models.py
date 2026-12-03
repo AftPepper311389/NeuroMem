@@ -16,6 +16,9 @@ class Memory:
     namespace: str = "default"
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     importance: float = 0.5
+    confidence: float = 0.5
+    source_reliability: float = 0.5
+    confirmation_count: int = 0
     memory_type: str = "episodic"
     created_at: str = field(default_factory=utc_now)
     updated_at: str = field(default_factory=utc_now)
@@ -36,6 +39,9 @@ class Memory:
         return cls(
             id=row["id"], content=row["content"], namespace=row["namespace"],
             importance=row["importance"],
+            confidence=row["confidence"] if "confidence" in keys else 0.5,
+            source_reliability=row["source_reliability"] if "source_reliability" in keys else 0.5,
+            confirmation_count=row["confirmation_count"] if "confirmation_count" in keys else 0,
             memory_type=row["memory_type"] if "memory_type" in keys else "episodic",
             created_at=row["created_at"], updated_at=row["updated_at"],
             source=row["source"], tags=json.loads(row["tags"] or "[]"),
