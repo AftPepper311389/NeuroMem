@@ -272,7 +272,8 @@ class NeuroMem:
         _, edges = self.store.graph(namespace, max(1, max_edges // 4))
         decayed = weak_edges = 0
         for edge in edges[:max_edges]:
-            stamps = [edge["created_at"], edge["last_activated_at"], edge["last_decay_at"]]
+            stamps = ([edge["last_decay_at"], edge["last_activated_at"]]
+                      if edge["last_decay_at"] else [edge["last_activated_at"], edge["created_at"]])
             parsed = []
             for stamp in stamps:
                 if not stamp:
