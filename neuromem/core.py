@@ -329,6 +329,102 @@ class NeuroMem:
         return {"replay": replay_result, "decay": decay_result,
                 "consolidation": consolidation_result}
 
+
+    def audit_associations(self, *, namespace: str = "default", limit: int = 2000,
+                           weak_strength: float = 0.15,
+                           low_similarity: float = 0.08) -> dict:
+        """Score graph edges and report suspicious links without changing data."""
+        limit = max(1, min(int(limit), 10000))
+        weak_strength = min(1.0, max(0.0, float(weak_strength)))
+        low_similarity = min(1.0, max(0.0, float(low_similarity)))
+        edges = self.store.list_associations(namespace, limit)
+        findings = []
+        for edge in edges:
+            left, right = self.get(edge["source_id"], namespace=namespace), self.get(
+                edge["target_id"], namespace=namespace)
+            if left is None or right is None:
+                continue
+            left_terms = _tokens(left.content + " " + " ".join(left.tags))
+            right_terms = _tokens(right.content + " " + " ".join(right.tags))
+            union = left_terms | right_terms
+            lexical = len(left_terms & right_terms) / len(union) if union else 0.0
+            semantic = cosine_similarity(left.embedding, right.embedding)
+            similarity = semantic if left.embedding and right.embedding else lexical
+            reasons = []
+            if float(edge["strength"]) <= weak_strength:
+                reasons.append("weak_strength")
+            if similarity < low_similarity:
+                reasons.append("low_content_similarity")
+            if int(edge["activation_count"]) == 0:
+                reasons.append("never_activated")
+            findings.append({
+                "source": {"id": left.id, "content": left.content},
+                "target": {"id": right.id, "content": right.content},
+                "strength": float(edge["strength"]),
+                "relation_type": edge["relation_type"],
+                "activation_count": int(edge["activation_count"]),
+                "similarity": round(similarity, 6),
+                "quality_score": round(0.5 * float(edge["strength"]) +
+                                       0.3 * similarity +
+                                       0.2 * min(1.0, int(edge["activation_count"]) / 5), 6),
+                "reasons": reasons,
+            })
+        findings.sort(key=lambda item: (item["quality_score"], item["strength"]))
+        flagged = [item for item in findings if item["reasons"]]
+        return {"examined": len(findings), "flagged": len(flagged),
+                "healthy": len(findings) - len(flagged), "findings": flagged}
+
+    def prune_associations(self, *, namespace: str = "default",
+                           max_quality_score: float = 0.12,
+                           dry_run: bool = True, confirm: bool = False,
+                           limit: int = 2000) -> dict:
+        """Remove only low-quality edges; deletion requires confirm=True."""
+        threshold = min(1.0, max(0.0, float(max_quality_score)))
+        audit = self.audit_associations(namespace=namespace, limit=limit)
+        candidates = [item for item in audit["findings"]
+                      if item["quality_score"] <= threshold]
+        removed = 0
+        if not dry_run and confirm:
+            for item in candidates:
+                removed += int(self.store.delete_association(
+                    item["source"]["id"], item["target"]["id"]))
+        return {"examined": audit["examined"], "candidates": len(candidates),
+                "removed": removed, "dry_run": bool(dry_run or not confirm),
+                "candidate_edges": candidates}
+
+    def find_conflicts(self, *, namespace: str = "default",
+                       max_memories: int = 200, min_subject_overlap: float = 0.5) -> dict:
+        """Find possible polarity conflicts; results are review candidates, not verdicts."""
+        max_memories = max(2, min(int(max_memories), 500))
+        min_subject_overlap = min(1.0, max(0.0, float(min_subject_overlap)))
+        negations = {"not", "no", "never", "without", "cannot", "can't",
+                     "禁止", "不", "没有", "并非", "不能", "未"}
+        items = self.list_memories(namespace=namespace, limit=max_memories)
+        candidates = []
+        for index, left in enumerate(items):
+            left_terms = _tokens(left.content)
+            left_negated = bool(left_terms & negations) or any(
+                marker in left.content.casefold() for marker in ("不", "没有", "并非", "不能", "未"))
+            for right in items[index + 1:]:
+                right_terms = _tokens(right.content)
+                right_negated = bool(right_terms & negations) or any(
+                    marker in right.content.casefold() for marker in ("不", "没有", "并非", "不能", "未"))
+                if left_negated == right_negated:
+                    continue
+                shared = left_terms & right_terms
+                denominator = max(1, min(len(left_terms), len(right_terms)))
+                overlap = len(shared) / denominator
+                if overlap >= min_subject_overlap and shared:
+                    candidates.append({
+                        "memory_a": {"id": left.id, "content": left.content},
+                        "memory_b": {"id": right.id, "content": right.content},
+                        "subject_overlap": round(overlap, 6),
+                        "reason": "opposing_polarity_with_shared_terms",
+                        "requires_review": True,
+                    })
+        return {"examined": len(items), "candidate_conflicts": len(candidates),
+                "candidates": candidates}
+
     def forget(self, memory_id: str, *, namespace: str = "default") -> bool:
         return self.store.delete(memory_id, namespace)
 
