@@ -181,7 +181,7 @@ class SQLiteStore:
         with self.connect() as db:
             cur = db.execute(
                 """UPDATE memories SET confidence=?, source_reliability=?,
-                confirmation_count=?, updated_at=datetime('now')
+                confirmation_count=?, updated_at=strftime('%Y-%m-%dT%H:%M:%f+00:00','now')
                 WHERE id=? AND namespace=?""",
                 (min(1.0, max(0.0, confidence)), min(1.0, max(0.0, source_reliability)),
                  max(0, int(confirmation_count)), memory_id, namespace),
