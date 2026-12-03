@@ -35,15 +35,33 @@ def list_memories(namespace: str = "default", limit: int = 100,
 
 
 @mcp.tool()
-def associate(source_id: str, target_id: str, namespace: str = "default", strength: float = 0.5) -> dict:
-    """Create an association between two memories."""
-    return {"associated": memory.associate(source_id, target_id, namespace=namespace, strength=strength)}
+def associate(source_id: str, target_id: str, namespace: str = "default", strength: float = 0.5,
+              relation_type: str = "related") -> dict:
+    """Create a typed association between two memories."""
+    return {"associated": memory.associate(source_id, target_id, namespace=namespace,
+                                           strength=strength, relation_type=relation_type)}
 
 
 @mcp.tool()
 def related(memory_id: str, namespace: str = "default") -> list[dict]:
     """Retrieve memories explicitly associated with a memory."""
     return memory.related(memory_id, namespace=namespace)
+
+
+@mcp.tool()
+def activate(query: str, namespace: str = "default", limit: int = 10,
+             seed_limit: int = 5, max_hops: int = 2, decay: float = 0.65,
+             threshold: float = 0.05) -> list[dict]:
+    """Recall seed memories and spread activation through their association network."""
+    return [item.to_dict() for item in memory.activate(
+        query, namespace=namespace, limit=limit, seed_limit=seed_limit,
+        max_hops=max_hops, decay=decay, threshold=threshold)]
+
+
+@mcp.tool()
+def memory_graph(namespace: str = "default", limit: int = 500) -> dict:
+    """Return a bounded node-and-edge graph snapshot for visualization."""
+    return memory.graph(namespace=namespace, limit=limit)
 
 
 @mcp.tool()
