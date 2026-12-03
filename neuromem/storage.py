@@ -178,6 +178,32 @@ class SQLiteStore:
                 (min(1.0, max(0.0, strength)), decayed_at, source_id, target_id),
             )
 
+
+    def list_associations(self, namespace: str, limit: int = 2000):
+        with self.connect() as db:
+            return db.execute(
+                """SELECT a.* FROM associations a
+                JOIN memories s ON s.id=a.source_id
+                JOIN memories t ON t.id=a.target_id
+                WHERE s.namespace=? AND t.namespace=?
+                ORDER BY a.strength ASC, a.created_at ASC LIMIT ?""",
+                (namespace, namespace, max(1, min(int(limit), 10000))),
+            ).fetchall()
+
+    def delete_association(self, source_id: str, target_id: str) -> bool:
+        with self.connect() as db:
+            cur = db.execute(
+                "DELETE FROM associations WHERE source_id=? AND target_id=?",
+                (source_id, target_id),
+            )
+            if cur.rowcount:
+                return True
+            cur = db.execute(
+                "DELETE FROM associations WHERE source_id=? AND target_id=?",
+                (target_id, source_id),
+            )
+            return cur.rowcount > 0
+
     def graph(self, namespace: str, limit: int = 500):
         with self.connect() as db:
             nodes = db.execute(
