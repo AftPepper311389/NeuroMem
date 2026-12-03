@@ -42,21 +42,20 @@ class NeuroMem:
         # Indexed exact-normalized lookup avoids scanning recent records on every write.
         duplicate = self.store.find_duplicate(namespace, normalized)
         if duplicate is not None:
-            row = duplicate
-                existing = Memory.from_row(row)
-                existing.importance = min(1.0, existing.importance + importance * 0.15)
-                existing.confidence = max(existing.confidence, confidence)
-                existing.source_reliability = max(existing.source_reliability, source_reliability)
-                existing.updated_at = utc_now()
-                existing.tags = sorted(set(existing.tags) | set(tags or []))
-                existing.metadata.update(metadata or {})
-                existing.source = source or existing.source
-                if memory_type != "episodic":
-                    existing.memory_type = memory_type
-                if self.embedding_provider and not existing.embedding:
-                    existing.embedding = self.embedding_provider.embed(existing.content)
-                self.store.save(existing)
-                return existing
+            existing = Memory.from_row(duplicate)
+            existing.importance = min(1.0, existing.importance + importance * 0.15)
+            existing.confidence = max(existing.confidence, confidence)
+            existing.source_reliability = max(existing.source_reliability, source_reliability)
+            existing.updated_at = utc_now()
+            existing.tags = sorted(set(existing.tags) | set(tags or []))
+            existing.metadata.update(metadata or {})
+            existing.source = source or existing.source
+            if memory_type != "episodic":
+                existing.memory_type = memory_type
+            if self.embedding_provider and not existing.embedding:
+                existing.embedding = self.embedding_provider.embed(existing.content)
+            self.store.save(existing)
+            return existing
         embedding = self.embedding_provider.embed(content.strip()) if self.embedding_provider else None
         item = Memory(content=content.strip(), namespace=namespace, importance=importance,
                       confidence=confidence, source_reliability=source_reliability,
