@@ -32,6 +32,10 @@ Memory records include namespace, importance, source, tags, metadata, timestamps
 - Typed, persistent associations with edge strength and activation metadata.
 - Bounded spreading activation across the memory graph.
 - Namespace-isolated graph snapshots for visualization.
+- Bounded automatic association discovery using embedding cosine or token similarity.
+- Hebbian-style reinforcement for existing edges whose endpoints co-activate.
+- Incremental half-life decay for inactive associations.
+- Deterministic, bounded memory replay and a combined maintenance cycle.
 - Basic consolidation of high-importance episodic memories.
 - Configurable decay ranking and explicit forgetting.
 - Namespace isolation for users, agents, and projects.
@@ -76,6 +80,13 @@ activated = memory.activate("What is the project architecture?", namespace="agen
 print([item.to_dict() for item in activated])
 print(memory.graph(namespace="agent:alpha"))
 
+# Explicit graph learning and maintenance (safe, bounded operations)
+print(memory.discover_associations(namespace="agent:alpha", min_similarity=0.45))
+print(memory.replay(namespace="agent:alpha", max_memories=50))
+print(memory.decay_associations(namespace="agent:alpha", half_life_days=180))
+# Or run replay + decay + consolidation together:
+print(memory.sleep_cycle(namespace="agent:alpha"))
+
 # Optional semantic mode:
 semantic_memory = NeuroMem(
     "semantic.db",
@@ -115,6 +126,10 @@ curl -X POST http://127.0.0.1:8000/v1/recall \
 
 - `POST /v1/activate` — recall seed memories and spread activation through associations.
 - `GET /v1/graph` — return a bounded node/edge snapshot for visualization.
+- `POST /v1/associations/discover` — discover similar memories and create typed edges.
+- `POST /v1/associations/decay` — apply incremental edge half-life decay.
+- `POST /v1/replay` — replay important memories and strengthen existing links.
+- `POST /v1/sleep-cycle` — run replay, decay, and consolidation in sequence.
 
 ## MCP server
 
@@ -124,7 +139,7 @@ Start with:
 neuromem-mcp
 ```
 
-The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associate`, `related`, `activate`, `memory_graph`, `consolidate`, and `forget`.
+The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associate`, `related`, `activate`, `memory_graph`, `discover_associations`, `decay_associations`, `replay`, `sleep_cycle`, `consolidate`, and `forget`.
 
 ## Configuration
 
@@ -136,7 +151,7 @@ The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associat
 
 ## Current limitations
 
-The default retrieval mode is lexical, not semantic. True semantic ranking requires an explicitly configured embedding provider. The initial consolidation rule is deliberately conservative and promotes high-importance episodic traces; it is not yet a neuroscience-validated sleep or replay algorithm. The current graph uses explicit associations and bounded strongest-path activation; automatic edge discovery, adaptive Hebbian learning, sophisticated replay/consolidation, automated conflict resolution, and production authentication remain future work.
+The default retrieval mode is lexical, not semantic. True semantic ranking requires an explicitly configured embedding provider. The consolidation rule is deliberately conservative and promotes high-importance episodic traces. The maintenance cycle is a deterministic engineering heuristic, not a neuroscience-validated sleep model. Automatic discovery is bounded and uses token overlap unless embeddings are configured; Hebbian-style reinforcement only adjusts existing edges whose endpoints co-activate. Automated conflict resolution and production authentication remain future work.
 
 ## Security
 
