@@ -64,6 +64,40 @@ def memory_graph(namespace: str = "default", limit: int = 500) -> dict:
     return memory.graph(namespace=namespace, limit=limit)
 
 
+
+@mcp.tool()
+def discover_associations(namespace: str = "default", max_items: int = 100,
+                          min_similarity: float = 0.45, max_new_edges: int = 100) -> dict:
+    """Discover and store bounded high-similarity memory links."""
+    return memory.discover_associations(namespace=namespace, max_items=max_items,
+                                        min_similarity=min_similarity, max_new_edges=max_new_edges)
+
+
+@mcp.tool()
+def decay_associations(namespace: str = "default", half_life_days: float = 180.0,
+                       min_strength: float = 0.01, max_edges: int = 2000) -> dict:
+    """Apply incremental time-based decay to association strengths."""
+    return memory.decay_associations(namespace=namespace, half_life_days=half_life_days,
+                                     min_strength=min_strength, max_edges=max_edges)
+
+
+@mcp.tool()
+def replay(namespace: str = "default", max_memories: int = 50,
+           reinforcement: float = 0.01) -> dict:
+    """Replay important/recent memories and reinforce existing graph links."""
+    return memory.replay(namespace=namespace, max_memories=max_memories,
+                         reinforcement=reinforcement)
+
+
+@mcp.tool()
+def sleep_cycle(namespace: str = "default", max_memories: int = 50,
+                decay_half_life_days: float = 180.0, reinforcement: float = 0.01) -> dict:
+    """Run bounded replay, edge decay, and memory consolidation maintenance."""
+    return memory.sleep_cycle(namespace=namespace, max_memories=max_memories,
+                              decay_half_life_days=decay_half_life_days,
+                              reinforcement=reinforcement)
+
+
 @mcp.tool()
 def consolidate(namespace: str = "default", max_items: int = 500) -> dict:
     """Promote high-importance episodic traces into semantic memory."""
