@@ -70,9 +70,9 @@ matches = memory.recall("What database does the project use?", namespace="agent:
 print(matches[0].content)
 
 # Associative graph retrieval
-project = memory.remember("Project uses PostgreSQL", namespace="agent:alpha")
+project = memory.remember("The project exposes a REST API", namespace="agent:alpha")
 memory.associate(fact.id, project.id, namespace="agent:alpha", strength=0.85, relation_type="uses")
-activated = memory.activate("What is the project architecture?", namespace="agent:alpha", seed_limit=5, max_hops=2)
+activated = memory.activate("What is the project architecture?", namespace="agent:alpha", seed_limit=1, max_hops=2)
 print([item.to_dict() for item in activated])
 print(memory.graph(namespace="agent:alpha"))
 
