@@ -17,7 +17,11 @@ CREATE TABLE IF NOT EXISTS memories (
     tags TEXT NOT NULL DEFAULT '[]',
     metadata TEXT NOT NULL DEFAULT '{}',
     memory_type TEXT NOT NULL DEFAULT 'episodic',
-    embedding TEXT
+    embedding TEXT,
+    confidence REAL NOT NULL DEFAULT 0.5,
+    source_reliability REAL NOT NULL DEFAULT 0.5,
+    confirmation_count INTEGER NOT NULL DEFAULT 0,
+    normalized_content TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memories_namespace ON memories(namespace);
 CREATE TABLE IF NOT EXISTS associations (
@@ -57,7 +61,18 @@ class SQLiteStore:
                 db.execute("ALTER TABLE memories ADD COLUMN memory_type TEXT NOT NULL DEFAULT 'episodic'")
             if "embedding" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN embedding TEXT")
+            if "confidence" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5")
+            if "source_reliability" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN source_reliability REAL NOT NULL DEFAULT 0.5")
+            if "confirmation_count" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN confirmation_count INTEGER NOT NULL DEFAULT 0")
+            if "normalized_content" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN normalized_content TEXT")
+            db.execute("UPDATE memories SET normalized_content=lower(trim(content)) WHERE normalized_content IS NULL")
             db.execute("CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(namespace, memory_type)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_memories_namespace_updated ON memories(namespace, updated_at DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_memories_normalized ON memories(namespace, normalized_content)")
             # Upgrade existing association tables without dropping their edges.
             edge_columns = {row["name"] for row in db.execute("PRAGMA table_info(associations)")}
             migrations = {
@@ -77,17 +92,22 @@ class SQLiteStore:
         with self.connect() as db:
             db.execute(
                 """INSERT INTO memories
-                (id, content, namespace, importance, created_at, updated_at, source, tags, metadata, memory_type, embedding)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, content, namespace, importance, created_at, updated_at, source, tags, metadata, memory_type, embedding, confidence, source_reliability, confirmation_count, normalized_content)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET content=excluded.content,
                 namespace=excluded.namespace, importance=excluded.importance,
                 updated_at=excluded.updated_at, source=excluded.source,
                 tags=excluded.tags, metadata=excluded.metadata,
-                memory_type=excluded.memory_type, embedding=excluded.embedding""",
+                memory_type=excluded.memory_type, embedding=excluded.embedding,
+                confidence=excluded.confidence, source_reliability=excluded.source_reliability,
+                confirmation_count=excluded.confirmation_count,
+                normalized_content=excluded.normalized_content""",
                 (data["id"], data["content"], data["namespace"], data["importance"],
                  data["created_at"], data["updated_at"], data["source"],
                  json.dumps(data["tags"]), json.dumps(data["metadata"]),
-                 data["memory_type"], json.dumps(data["embedding"]) if data["embedding"] is not None else None),
+                 data["memory_type"], json.dumps(data["embedding"]) if data["embedding"] is not None else None,
+                 data["confidence"], data["source_reliability"], data["confirmation_count"],
+                 " ".join(data["content"].split()).casefold()),
             )
 
     def get(self, memory_id: str):
@@ -105,6 +125,73 @@ class SQLiteStore:
                 "SELECT * FROM memories WHERE namespace=? ORDER BY updated_at DESC LIMIT ?",
                 (namespace, limit),
             ).fetchall()
+
+
+    def find_duplicate(self, namespace: str, normalized_content: str):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM memories WHERE namespace=? AND normalized_content=? LIMIT 1",
+                (namespace, normalized_content),
+            ).fetchone()
+
+    def search_candidates(self, namespace: str, terms: list[str], limit: int = 2000,
+                          memory_type: str | None = None):
+        limit = max(1, min(int(limit), 5000))
+        clauses = []
+        params: list[Any] = [namespace]
+        if memory_type:
+            clauses.append("memory_type=?")
+            params.append(memory_type)
+        if terms:
+            match = []
+            for term in terms[:20]:
+                match.append("(content LIKE ? OR tags LIKE ?)")
+                params.extend([f"%{term}%", f"%{term}%"])
+            clauses.append("(" + " OR ".join(match) + ")")
+        where = " AND ".join(clauses) if clauses else "1=1"
+        with self.connect() as db:
+            rows = db.execute(
+                f"SELECT * FROM memories WHERE namespace=? AND {where} "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (*params, limit),
+            ).fetchall()
+            if rows or terms:
+                return rows
+            fallback_params: list[Any] = [namespace]
+            type_clause = ""
+            if memory_type:
+                type_clause = " AND memory_type=?"
+                fallback_params.append(memory_type)
+            return db.execute(
+                "SELECT * FROM memories WHERE namespace=?" + type_clause +
+                " ORDER BY updated_at DESC LIMIT ?",
+                (*fallback_params, min(limit, 500)),
+            ).fetchall()
+
+    def related_memories(self, memory_id: str, namespace: str):
+        with self.connect() as db:
+            return db.execute(
+                """SELECT a.*, m.id AS memory_id, m.content, m.namespace, m.importance,
+                m.created_at, m.updated_at, m.source, m.tags, m.metadata, m.memory_type,
+                m.embedding, m.confidence, m.source_reliability, m.confirmation_count
+                FROM associations a
+                JOIN memories m ON m.id=CASE WHEN a.source_id=? THEN a.target_id ELSE a.source_id END
+                WHERE (a.source_id=? OR a.target_id=?) AND m.namespace=?
+                ORDER BY a.strength DESC""",
+                (memory_id, memory_id, memory_id, namespace),
+            ).fetchall()
+
+    def update_confidence(self, memory_id: str, namespace: str, confidence: float,
+                          source_reliability: float, confirmation_count: int) -> bool:
+        with self.connect() as db:
+            cur = db.execute(
+                """UPDATE memories SET confidence=?, source_reliability=?,
+                confirmation_count=?, updated_at=datetime('now')
+                WHERE id=? AND namespace=?""",
+                (min(1.0, max(0.0, confidence)), min(1.0, max(0.0, source_reliability)),
+                 max(0, int(confirmation_count)), memory_id, namespace),
+            )
+            return cur.rowcount > 0
 
     def delete(self, memory_id: str, namespace: str) -> bool:
         with self.connect() as db:
