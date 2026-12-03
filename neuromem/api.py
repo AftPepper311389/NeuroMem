@@ -8,7 +8,7 @@ except ImportError as exc:
 
 from .core import MEMORY_TYPES, NeuroMem
 
-app = FastAPI(title="NeuroMem API", version="0.4.0")
+app = FastAPI(title="NeuroMem API", version="0.5.0")
 memory = NeuroMem()
 
 
@@ -98,7 +98,7 @@ class ActivateRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "neuromem", "version": "0.4.0"}
+    return {"status": "ok", "service": "neuromem", "version": "0.5.0"}
 
 
 @app.get("/v1/memory-types")
