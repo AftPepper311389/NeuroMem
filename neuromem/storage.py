@@ -136,37 +136,32 @@ class SQLiteStore:
 
     def search_candidates(self, namespace: str, terms: list[str], limit: int = 2000,
                           memory_type: str | None = None):
+        """Fetch lexical matches plus a small recent candidate window for semantic ranking."""
         limit = max(1, min(int(limit), 5000))
         clauses = []
         params: list[Any] = [namespace]
         if memory_type:
             clauses.append("memory_type=?")
             params.append(memory_type)
-        if terms:
-            match = []
-            for term in terms[:20]:
-                match.append("(content LIKE ? OR tags LIKE ?)")
-                params.extend([f"%{term}%", f"%{term}%"])
-            clauses.append("(" + " OR ".join(match) + ")")
-        where = " AND ".join(clauses) if clauses else "1=1"
+        match = []
+        for term in terms[:20]:
+            match.append("(content LIKE ? OR tags LIKE ?)")
+            params.extend([f"%{term}%", f"%{term}%"])
+        lexical_clause = "(" + " OR ".join(match) + ")" if match else "0"
+        type_clause = " AND ".join(clauses) if clauses else "1=1"
+        sql = (
+            f"SELECT * FROM memories WHERE namespace=? AND {type_clause} "
+            f"AND ({lexical_clause} OR id IN (SELECT id FROM memories "
+            f"WHERE namespace=? {'AND memory_type=?' if memory_type else ''} "
+            "ORDER BY updated_at DESC LIMIT 300)) "
+            "ORDER BY updated_at DESC LIMIT ?"
+        )
+        params.append(namespace)
+        if memory_type:
+            params.append(memory_type)
+        params.append(limit)
         with self.connect() as db:
-            rows = db.execute(
-                f"SELECT * FROM memories WHERE namespace=? AND {where} "
-                "ORDER BY updated_at DESC LIMIT ?",
-                (*params, limit),
-            ).fetchall()
-            if rows or terms:
-                return rows
-            fallback_params: list[Any] = [namespace]
-            type_clause = ""
-            if memory_type:
-                type_clause = " AND memory_type=?"
-                fallback_params.append(memory_type)
-            return db.execute(
-                "SELECT * FROM memories WHERE namespace=?" + type_clause +
-                " ORDER BY updated_at DESC LIMIT ?",
-                (*fallback_params, min(limit, 500)),
-            ).fetchall()
+            return db.execute(sql, tuple(params)).fetchall()
 
     def related_memories(self, memory_id: str, namespace: str):
         with self.connect() as db:
