@@ -140,7 +140,8 @@ class NeuroMem:
 
     def activate(self, query: str, *, namespace: str = "default", limit: int = 10,
                  seed_limit: int = 5, max_hops: int = 2, decay: float = 0.65,
-                 threshold: float = 0.05, activation_weight: float = 0.35) -> list[MemoryResult]:
+                 threshold: float = 0.05, activation_weight: float = 0.35,
+                 hebbian_rate: float = 0.02) -> list[MemoryResult]:
         """Recall seed memories, then spread activation over their association graph.
 
         Propagation is bounded, namespace-scoped, cycle-safe, and uses the strongest
@@ -153,6 +154,7 @@ class NeuroMem:
         decay = min(1.0, max(0.0, float(decay)))
         threshold = max(0.0, float(threshold))
         activation_weight = min(1.0, max(0.0, float(activation_weight)))
+        hebbian_rate = min(0.25, max(0.0, float(hebbian_rate)))
 
         seeds = self.recall(query, namespace=namespace, limit=seed_limit)
         # Avoid treating every recent/high-importance record as a query seed.
@@ -197,6 +199,14 @@ class NeuroMem:
             if not frontier:
                 break
 
+        # Hebbian-style reinforcement: only strengthen edges whose endpoints were
+        # both activated in this retrieval cycle; never invent an edge here.
+        if hebbian_rate > 0:
+            active_ids = sorted(activations)
+            for index, left_id in enumerate(active_ids):
+                for right_id in active_ids[index + 1:]:
+                    self.store.reinforce_association(left_id, right_id, hebbian_rate, utc_now())
+
         for seed in seeds:
             activation = activations.get(seed.memory.id, 0.0)
             best_by_id[seed.memory.id] = MemoryResult(
@@ -218,6 +228,97 @@ class NeuroMem:
                        "last_activated_at": row["last_activated_at"]}
                       for row in edges],
         }
+
+
+    def discover_associations(self, *, namespace: str = "default", max_items: int = 100,
+                              min_similarity: float = 0.45, max_new_edges: int = 100) -> dict:
+        """Create explicit 'similar_to' edges for strongly similar memories.
+
+        Embedding cosine is preferred when both vectors exist; otherwise token Jaccard
+        similarity is used. Candidate work and edge creation are strictly bounded.
+        """
+        max_items = max(2, min(int(max_items), 250))
+        max_new_edges = max(0, min(int(max_new_edges), 500))
+        min_similarity = min(1.0, max(0.0, float(min_similarity)))
+        items = self.list_memories(namespace=namespace, limit=max_items)
+        created = 0
+        examined = 0
+        for index, left in enumerate(items):
+            left_terms = _tokens(left.content + " " + " ".join(left.tags))
+            for right in items[index + 1:]:
+                if created >= max_new_edges:
+                    return {"examined_pairs": examined, "created": created, "truncated": True}
+                examined += 1
+                if self.store.association_between(left.id, right.id):
+                    continue
+                right_terms = _tokens(right.content + " " + " ".join(right.tags))
+                union = left_terms | right_terms
+                lexical = len(left_terms & right_terms) / len(union) if union else 0.0
+                semantic = cosine_similarity(left.embedding, right.embedding)
+                score = semantic if left.embedding and right.embedding else lexical
+                if score < min_similarity:
+                    continue
+                self.store.add_association(left.id, right.id, score, utc_now(), "similar_to")
+                created += 1
+        return {"examined_pairs": examined, "created": created, "truncated": False}
+
+    def decay_associations(self, *, namespace: str = "default", half_life_days: float = 180.0,
+                           min_strength: float = 0.01, max_edges: int = 2000) -> dict:
+        """Apply incremental half-life decay to stale graph edges in one namespace."""
+        half_life_days = max(0.001, float(half_life_days))
+        min_strength = min(1.0, max(0.0, float(min_strength)))
+        max_edges = max(1, min(int(max_edges), 8000))
+        now = datetime.now(timezone.utc)
+        _, edges = self.store.graph(namespace, max(1, max_edges // 4))
+        decayed = removed = 0
+        for edge in edges[:max_edges]:
+            stamp = edge["last_activated_at"] or edge["last_decay_at"] or edge["created_at"]
+            try:
+                previous = datetime.fromisoformat(stamp)
+                if previous.tzinfo is None:
+                    previous = previous.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                continue
+            elapsed_days = max(0.0, (now - previous).total_seconds() / 86400)
+            if elapsed_days <= 0:
+                continue
+            new_strength = float(edge["strength"]) * math.pow(0.5, elapsed_days / half_life_days)
+            self.store.decay_association(edge["source_id"], edge["target_id"], new_strength, now.isoformat())
+            decayed += 1
+            if new_strength < min_strength:
+                # Keep the edge; pruning is a separate, explicit operation.
+                removed += 0
+        return {"examined": len(edges[:max_edges]), "decayed": decayed,
+                "below_min_strength": removed}
+
+    def replay(self, *, namespace: str = "default", max_memories: int = 50,
+               reinforcement: float = 0.01) -> dict:
+        """Replay a bounded set of important/recent memories and reinforce existing links."""
+        max_memories = max(2, min(int(max_memories), 200))
+        reinforcement = min(0.1, max(0.0, float(reinforcement)))
+        items = self.list_memories(namespace=namespace, limit=1000)
+        items.sort(key=lambda item: (item.importance, item.updated_at), reverse=True)
+        selected = {item.id for item in items[:max_memories]}
+        _, edges = self.store.graph(namespace, 500)
+        strengthened = 0
+        if reinforcement:
+            for edge in edges:
+                if edge["source_id"] in selected and edge["target_id"] in selected:
+                    strengthened += int(self.store.reinforce_association(
+                        edge["source_id"], edge["target_id"], reinforcement, utc_now()))
+        return {"replayed": len(selected), "edges_strengthened": strengthened,
+                "method": "importance_recency_graph_replay"}
+
+    def sleep_cycle(self, *, namespace: str = "default", max_memories: int = 50,
+                    decay_half_life_days: float = 180.0, reinforcement: float = 0.01) -> dict:
+        """Run a deterministic maintenance cycle; this is not a biological sleep model."""
+        replay_result = self.replay(namespace=namespace, max_memories=max_memories,
+                                    reinforcement=reinforcement)
+        decay_result = self.decay_associations(namespace=namespace,
+                                               half_life_days=decay_half_life_days)
+        consolidation_result = self.consolidate(namespace=namespace, max_items=max_memories)
+        return {"replay": replay_result, "decay": decay_result,
+                "consolidation": consolidation_result}
 
     def forget(self, memory_id: str, *, namespace: str = "default") -> bool:
         return self.store.delete(memory_id, namespace)
