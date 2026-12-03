@@ -217,11 +217,15 @@ class NeuroMem:
         best_by_id: dict[str, MemoryResult] = {item.memory.id: item for item in seeds}
         frontier = [(item.memory.id, activations[item.memory.id]) for item in seeds]
         visited_edges: set[tuple[str, str]] = set()
+        adjacency: dict[str, list] = {}
+        for graph_edge in self.store.association_edges(namespace, 10000):
+            adjacency.setdefault(graph_edge["source_id"], []).append(graph_edge)
+            adjacency.setdefault(graph_edge["target_id"], []).append(graph_edge)
 
         for depth in range(max_hops):
             next_frontier: list[tuple[str, float]] = []
             for current_id, current_activation in frontier:
-                for edge in self.store.associations(current_id):
+                for edge in adjacency.get(current_id, []):
                     source_id, target_id = edge["source_id"], edge["target_id"]
                     other_id = target_id if source_id == current_id else source_id
                     edge_key = (min(source_id, target_id), max(source_id, target_id))
