@@ -112,13 +112,16 @@ class NeuroMem:
         return {"examined": len(items), "promoted": promoted}
 
     def associate(self, source_id: str, target_id: str, *, namespace: str = "default",
-                  strength: float = 0.5) -> bool:
+                  strength: float = 0.5, relation_type: str = "related") -> bool:
         source, target = self.get(source_id, namespace=namespace), self.get(target_id, namespace=namespace)
         if not source or not target:
             return False
         if source_id == target_id:
             raise ValueError("A memory cannot be associated with itself")
-        self.store.add_association(source_id, target_id, min(1.0, max(0.0, float(strength))), utc_now())
+        if not relation_type or not relation_type.strip():
+            raise ValueError("relation_type must not be empty")
+        self.store.add_association(source_id, target_id, min(1.0, max(0.0, float(strength))),
+                                   utc_now(), relation_type.strip())
         return True
 
     def related(self, memory_id: str, *, namespace: str = "default") -> list[dict]:
@@ -129,8 +132,79 @@ class NeuroMem:
             other_id = edge["target_id"] if edge["source_id"] == memory_id else edge["source_id"]
             other = self.get(other_id, namespace=namespace)
             if other:
-                output.append({"memory": other.to_dict(), "strength": edge["strength"]})
+                output.append({"memory": other.to_dict(), "strength": edge["strength"],
+                               "relation_type": edge["relation_type"],
+                               "activation_count": edge["activation_count"]})
         return output
+
+
+    def activate(self, query: str, *, namespace: str = "default", limit: int = 10,
+                 seed_limit: int = 5, max_hops: int = 2, decay: float = 0.65,
+                 threshold: float = 0.05, activation_weight: float = 0.35) -> list[MemoryResult]:
+        """Recall seed memories, then spread activation over their association graph.
+
+        Propagation is bounded, namespace-scoped, cycle-safe, and uses the strongest
+        activation path to each node. Edge activation counters are updated once per
+        traversal, not once per possible path.
+        """
+        max_hops = max(0, min(int(max_hops), 5))
+        seed_limit = max(1, min(int(seed_limit), 50))
+        limit = max(1, min(int(limit), 100))
+        decay = min(1.0, max(0.0, float(decay)))
+        threshold = max(0.0, float(threshold))
+        activation_weight = min(1.0, max(0.0, float(activation_weight)))
+
+        seeds = self.recall(query, namespace=namespace, limit=seed_limit)
+        activations: dict[str, float] = {item.memory.id: max(0.01, item.score) for item in seeds}
+        best_by_id: dict[str, MemoryResult] = {item.memory.id: item for item in seeds}
+        frontier = [(item.memory.id, activations[item.memory.id]) for item in seeds]
+        visited_edges: set[tuple[str, str]] = set()
+
+        for depth in range(max_hops):
+            next_frontier: list[tuple[str, float]] = []
+            for current_id, current_activation in frontier:
+                for edge in self.store.associations(current_id):
+                    source_id, target_id = edge["source_id"], edge["target_id"]
+                    other_id = target_id if source_id == current_id else source_id
+                    edge_key = (min(source_id, target_id), max(source_id, target_id))
+                    other = self.get(other_id, namespace=namespace)
+                    if other is None or edge_key in visited_edges:
+                        continue
+                    visited_edges.add(edge_key)
+                    propagated = current_activation * float(edge["strength"]) * decay
+                    if propagated < threshold or propagated <= activations.get(other_id, 0.0):
+                        continue
+                    activations[other_id] = min(1.0, propagated)
+                    base = next((r.score for r in seeds if r.memory.id == other_id), 0.0)
+                    combined = min(1.0, base + activation_weight * activations[other_id])
+                    best_by_id[other_id] = MemoryResult(other, round(combined, 6))
+                    next_frontier.append((other_id, activations[other_id]))
+                    self.store.activate_association(source_id, target_id, utc_now())
+            frontier = next_frontier
+            if not frontier:
+                break
+
+        for seed in seeds:
+            activation = activations.get(seed.memory.id, 0.0)
+            best_by_id[seed.memory.id] = MemoryResult(
+                seed.memory, round(min(1.0, seed.score + activation_weight * activation), 6)
+            )
+        return sorted(best_by_id.values(), key=lambda result: result.score, reverse=True)[:limit]
+
+    def graph(self, *, namespace: str = "default", limit: int = 500) -> dict:
+        """Return a bounded, namespace-isolated node/edge snapshot for visualization."""
+        limit = max(1, min(int(limit), 2000))
+        nodes, edges = self.store.graph(namespace, limit)
+        return {
+            "nodes": [{"id": row["id"], "content": row["content"],
+                       "memory_type": row["memory_type"], "importance": row["importance"]}
+                      for row in nodes],
+            "edges": [{"source": row["source_id"], "target": row["target_id"],
+                       "strength": row["strength"], "relation_type": row["relation_type"],
+                       "activation_count": row["activation_count"],
+                       "last_activated_at": row["last_activated_at"]}
+                      for row in edges],
+        }
 
     def forget(self, memory_id: str, *, namespace: str = "default") -> bool:
         return self.store.delete(memory_id, namespace)
