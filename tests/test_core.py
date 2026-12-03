@@ -69,3 +69,25 @@ def test_optional_embedding_similarity(tmp_path):
     cat = engine.remember("A cat is sleeping")
     engine.remember("The weather is rainy")
     assert engine.recall("feline")[0].memory.id == cat.id
+
+
+def test_migrates_legacy_database(tmp_path):
+    import sqlite3
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as db:
+        db.execute("""
+            CREATE TABLE memories (
+                id TEXT PRIMARY KEY, content TEXT NOT NULL, namespace TEXT NOT NULL,
+                importance REAL NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                source TEXT, tags TEXT NOT NULL DEFAULT '[]', metadata TEXT NOT NULL DEFAULT '{}'
+            )
+        """)
+        db.execute(
+            "INSERT INTO memories (id, content, namespace, importance, created_at, updated_at) "
+            "VALUES ('legacy-1', 'Old memory', 'default', 0.6, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        )
+    engine = NeuroMem(str(path))
+    migrated = engine.get("legacy-1")
+    assert migrated is not None
+    assert migrated.content == "Old memory"
+    assert migrated.memory_type == "episodic"
