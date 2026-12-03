@@ -40,6 +40,11 @@ Memory records include namespace, importance, source, tags, metadata, timestamps
 - Explicit low-quality edge pruning with dry-run and confirmation safeguards.
 - Candidate contradiction detection for human review; no automatic fact overwrites.
 - Visualization-ready graph snapshots with node degree and graph statistics.
+- Built-in interactive graph explorer with node dragging, zoom, edge weights, and memory details (`/graph`).
+- Provenance-aware confidence scores, source reliability, and supporting/challenging evidence history.
+- Confidence-weighted recall ranking.
+- Context- and time-aware conflict candidates, including polarity and numeric-value mismatches.
+- Indexed normalized duplicate detection, bounded lexical candidate retrieval, and batched graph traversal queries.
 - Basic consolidation of high-importance episodic memories.
 - Configurable decay ranking and explicit forgetting.
 - Namespace isolation for users, agents, and projects.
@@ -112,7 +117,7 @@ Start:
 neuromem-api
 ```
 
-Default address: `http://127.0.0.1:8000`. Interactive docs: `/docs`.
+Default address: `http://127.0.0.1:8000`. Interactive docs: `/docs`. Interactive memory graph: `http://127.0.0.1:8000/graph`.
 
 Store a semantic memory:
 
@@ -136,7 +141,7 @@ curl -X POST http://127.0.0.1:8000/v1/recall \
 - `GET /v1/graph` — return a bounded visualization-ready node/edge snapshot and graph statistics.
 - `POST /v1/associations/audit` — report weak or suspicious links without changing data.
 - `POST /v1/associations/prune` — preview or explicitly confirm low-quality edge removal.
-- `POST /v1/conflicts/scan` — find possible opposing-polarity memory pairs for review.
+- `POST /v1/conflicts/scan` — find context/time-aware polarity or numeric conflict candidates for review.\n- `POST /v1/memories/{memory_id}/evidence` — record supporting or challenging evidence with source reliability.
 - `POST /v1/associations/discover` — discover similar memories and create typed edges.
 - `POST /v1/associations/decay` — apply incremental edge half-life decay.
 - `POST /v1/replay` — replay important memories and strengthen existing links.
@@ -150,7 +155,7 @@ Start with:
 neuromem-mcp
 ```
 
-The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associate`, `related`, `activate`, `memory_graph`, `discover_associations`, `decay_associations`, `replay`, `sleep_cycle`, `audit_associations`, `prune_associations`, `find_conflicts`, `consolidate`, and `forget`.
+The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associate`, `related`, `activate`, `memory_graph`, `discover_associations`, `decay_associations`, `replay`, `sleep_cycle`, `audit_associations`, `prune_associations`, `find_conflicts`, `record_evidence`, `consolidate`, and `forget`.
 
 ## Configuration
 
@@ -162,7 +167,7 @@ The stdio server exposes tools: `remember`, `recall`, `list_memories`, `associat
 
 ## Current limitations
 
-The default retrieval mode is lexical, not semantic. True semantic ranking requires an explicitly configured embedding provider. The consolidation rule is deliberately conservative and promotes high-importance episodic traces. The maintenance cycle is a deterministic engineering heuristic, not a neuroscience-validated sleep model. Automatic discovery is bounded and uses token overlap unless embeddings are configured; Hebbian-style reinforcement only adjusts existing edges whose endpoints co-activate. Conflict scanning is a conservative polarity heuristic and returns candidates for human review; it does not establish logical contradiction or overwrite facts. Edge pruning is explicit and requires confirmation. A dedicated interactive graph frontend and production authentication remain future work.
+The default retrieval mode is lexical, not semantic. True semantic ranking requires an explicitly configured embedding provider. The consolidation rule is deliberately conservative and promotes high-importance episodic traces. The maintenance cycle is a deterministic engineering heuristic, not a neuroscience-validated sleep model. Automatic discovery is bounded and uses token overlap unless embeddings are configured; Hebbian-style reinforcement only adjusts existing edges whose endpoints co-activate. Conflict scanning is a conservative polarity heuristic and returns candidates for human review; it does not establish logical contradiction or overwrite facts. Edge pruning is explicit and requires confirmation. The built-in graph explorer is a lightweight visualization rather than a full force-directed graph editor. Conflict detection remains heuristic and returns candidates for human review. Production authentication remains future work.
 
 ## Security
 
