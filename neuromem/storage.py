@@ -171,7 +171,7 @@ class SQLiteStore:
     def related_memories(self, memory_id: str, namespace: str):
         with self.connect() as db:
             return db.execute(
-                """SELECT a.*, m.id AS memory_id, m.content, m.namespace, m.importance,
+                """SELECT a.*, m.id AS id, m.content, m.namespace, m.importance,
                 m.created_at, m.updated_at, m.source, m.tags, m.metadata, m.memory_type,
                 m.embedding, m.confidence, m.source_reliability, m.confirmation_count
                 FROM associations a
@@ -291,10 +291,22 @@ class SQLiteStore:
             )
             return cur.rowcount > 0
 
+
+    def association_edges(self, namespace: str, limit: int = 10000):
+        with self.connect() as db:
+            return db.execute(
+                """SELECT a.* FROM associations a
+                JOIN memories s ON s.id=a.source_id
+                JOIN memories t ON t.id=a.target_id
+                WHERE s.namespace=? AND t.namespace=?
+                ORDER BY a.strength DESC LIMIT ?""",
+                (namespace, namespace, max(1, min(int(limit), 20000))),
+            ).fetchall()
+
     def graph(self, namespace: str, limit: int = 500):
         with self.connect() as db:
             nodes = db.execute(
-                "SELECT id, content, memory_type, importance FROM memories WHERE namespace=? ORDER BY updated_at DESC LIMIT ?",
+                "SELECT id, content, memory_type, importance, confidence FROM memories WHERE namespace=? ORDER BY updated_at DESC LIMIT ?",
                 (namespace, limit),
             ).fetchall()
             edges = db.execute(
