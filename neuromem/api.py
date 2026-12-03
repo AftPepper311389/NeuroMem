@@ -1,14 +1,16 @@
 """Optional FastAPI interface."""
 import os
+from pathlib import Path
 try:
     from fastapi import FastAPI, HTTPException
+    from fastapi.responses import HTMLResponse
     from pydantic import BaseModel, Field
 except ImportError as exc:
     raise ImportError("Install with: pip install 'neuromem[api]'") from exc
 
 from .core import MEMORY_TYPES, NeuroMem
 
-app = FastAPI(title="NeuroMem API", version="0.5.0")
+app = FastAPI(title="NeuroMem API", version="0.6.0")
 memory = NeuroMem()
 
 
@@ -20,6 +22,8 @@ class RememberRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     metadata: dict = Field(default_factory=dict)
     memory_type: str = "episodic"
+    confidence: float = Field(default=0.5, ge=0, le=1)
+    source_reliability: float = Field(default=0.5, ge=0, le=1)
 
 
 class RecallRequest(BaseModel):
@@ -80,6 +84,13 @@ class AssociationPruneRequest(BaseModel):
     limit: int = Field(default=2000, ge=1, le=10000)
 
 
+class RecordEvidenceRequest(BaseModel):
+    namespace: str = "default"
+    supports: bool = True
+    source_reliability: float = Field(default=0.7, ge=0, le=1)
+    weight: float = Field(default=1.0, gt=0, le=10)
+
+
 class ConflictScanRequest(BaseModel):
     namespace: str = "default"
     max_memories: int = Field(default=200, ge=2, le=500)
@@ -98,7 +109,7 @@ class ActivateRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "neuromem", "version": "0.5.0"}
+    return {"status": "ok", "service": "neuromem", "version": "0.6.0"}
 
 
 @app.get("/v1/memory-types")
@@ -144,6 +155,22 @@ def forget(memory_id: str, namespace: str = "default"):
         raise HTTPException(status_code=404, detail="Memory not found")
     return {"deleted": True, "id": memory_id}
 
+
+
+@app.get("/graph", response_class=HTMLResponse)
+def graph_ui():
+    """Serve the dependency-free interactive graph explorer."""
+    page = Path(__file__).with_name("graph.html")
+    return HTMLResponse(page.read_text(encoding="utf-8"))
+
+
+@app.post("/v1/memories/{memory_id}/evidence")
+def record_evidence(memory_id: str, request: RecordEvidenceRequest):
+    result = memory.record_evidence(memory_id, **request.model_dump(exclude={"namespace"}),
+                                    namespace=request.namespace)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return result
 
 @app.post("/v1/associations")
 def associate(request: AssociateRequest):
