@@ -77,8 +77,13 @@ fact = memory.remember(
     namespace="agent:alpha",
     memory_type="semantic",
     importance=0.9,
+    confidence=0.85,
+    source_reliability=0.95,
+    source="official architecture decision",
     tags=["architecture"],
 )
+# Record supporting or challenging evidence; challenges do not delete the memory.
+memory.record_evidence(fact.id, namespace="agent:alpha", supports=True, source_reliability=0.9)
 matches = memory.recall("What database does the project use?", namespace="agent:alpha")
 print(matches[0].content)
 
@@ -141,7 +146,8 @@ curl -X POST http://127.0.0.1:8000/v1/recall \
 - `GET /v1/graph` — return a bounded visualization-ready node/edge snapshot and graph statistics.
 - `POST /v1/associations/audit` — report weak or suspicious links without changing data.
 - `POST /v1/associations/prune` — preview or explicitly confirm low-quality edge removal.
-- `POST /v1/conflicts/scan` — find context/time-aware polarity or numeric conflict candidates for review.\n- `POST /v1/memories/{memory_id}/evidence` — record supporting or challenging evidence with source reliability.
+- `POST /v1/conflicts/scan` — find context/time-aware polarity or numeric conflict candidates for review.
+- `POST /v1/memories/{memory_id}/evidence` — record supporting or challenging evidence with source reliability.
 - `POST /v1/associations/discover` — discover similar memories and create typed edges.
 - `POST /v1/associations/decay` — apply incremental edge half-life decay.
 - `POST /v1/replay` — replay important memories and strengthen existing links.
