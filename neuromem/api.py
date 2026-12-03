@@ -38,6 +38,33 @@ class AssociateRequest(BaseModel):
     relation_type: str = "related"
 
 
+class GraphMaintenanceRequest(BaseModel):
+    namespace: str = "default"
+    max_memories: int = Field(default=50, ge=2, le=200)
+    reinforcement: float = Field(default=0.01, ge=0, le=0.1)
+
+
+class AssociationDiscoveryRequest(BaseModel):
+    namespace: str = "default"
+    max_items: int = Field(default=100, ge=2, le=250)
+    min_similarity: float = Field(default=0.45, ge=0, le=1)
+    max_new_edges: int = Field(default=100, ge=0, le=500)
+
+
+class AssociationDecayRequest(BaseModel):
+    namespace: str = "default"
+    half_life_days: float = Field(default=180, gt=0)
+    min_strength: float = Field(default=0.01, ge=0, le=1)
+    max_edges: int = Field(default=2000, ge=1, le=8000)
+
+
+class SleepCycleRequest(BaseModel):
+    namespace: str = "default"
+    max_memories: int = Field(default=50, ge=2, le=200)
+    decay_half_life_days: float = Field(default=180, gt=0)
+    reinforcement: float = Field(default=0.01, ge=0, le=0.1)
+
+
 class ActivateRequest(BaseModel):
     query: str
     namespace: str = "default"
@@ -119,6 +146,26 @@ def activate(request: ActivateRequest):
 @app.get("/v1/graph")
 def graph(namespace: str = "default", limit: int = 500):
     return memory.graph(namespace=namespace, limit=limit)
+
+
+@app.post("/v1/associations/discover")
+def discover_associations(request: AssociationDiscoveryRequest):
+    return memory.discover_associations(**request.model_dump())
+
+
+@app.post("/v1/associations/decay")
+def decay_associations(request: AssociationDecayRequest):
+    return memory.decay_associations(**request.model_dump())
+
+
+@app.post("/v1/replay")
+def replay(request: GraphMaintenanceRequest):
+    return memory.replay(**request.model_dump())
+
+
+@app.post("/v1/sleep-cycle")
+def sleep_cycle(request: SleepCycleRequest):
+    return memory.sleep_cycle(**request.model_dump())
 
 
 @app.post("/v1/consolidate")
