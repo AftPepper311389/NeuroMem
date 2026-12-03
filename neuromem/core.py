@@ -155,6 +155,18 @@ class NeuroMem:
         activation_weight = min(1.0, max(0.0, float(activation_weight)))
 
         seeds = self.recall(query, namespace=namespace, limit=seed_limit)
+        # Avoid treating every recent/high-importance record as a query seed.
+        # Require lexical evidence, an exact phrase, or a meaningful vector match.
+        if query.strip():
+            query_terms = _tokens(query)
+            query_vector = self.embedding_provider.embed(query) if self.embedding_provider else None
+            seeds = [
+                result for result in seeds
+                if (query.casefold() in result.memory.content.casefold()
+                    or bool(query_terms & _tokens(result.memory.content + " " + " ".join(result.memory.tags)))
+                    or (query_vector is not None
+                        and cosine_similarity(query_vector, result.memory.embedding) >= 0.25))
+            ]
         activations: dict[str, float] = {item.memory.id: max(0.01, item.score) for item in seeds}
         best_by_id: dict[str, MemoryResult] = {item.memory.id: item for item in seeds}
         frontier = [(item.memory.id, activations[item.memory.id]) for item in seeds]
