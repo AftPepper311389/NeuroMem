@@ -35,6 +35,17 @@ class AssociateRequest(BaseModel):
     target_id: str
     namespace: str = "default"
     strength: float = Field(default=0.5, ge=0, le=1)
+    relation_type: str = "related"
+
+
+class ActivateRequest(BaseModel):
+    query: str
+    namespace: str = "default"
+    limit: int = Field(default=10, ge=1, le=100)
+    seed_limit: int = Field(default=5, ge=1, le=50)
+    max_hops: int = Field(default=2, ge=0, le=5)
+    decay: float = Field(default=0.65, ge=0, le=1)
+    threshold: float = Field(default=0.05, ge=0)
 
 
 @app.get("/health")
@@ -98,6 +109,16 @@ def related(memory_id: str, namespace: str = "default"):
     if memory.get(memory_id, namespace=namespace) is None:
         raise HTTPException(status_code=404, detail="Memory not found")
     return memory.related(memory_id, namespace=namespace)
+
+
+@app.post("/v1/activate")
+def activate(request: ActivateRequest):
+    return [item.to_dict() for item in memory.activate(**request.model_dump())]
+
+
+@app.get("/v1/graph")
+def graph(namespace: str = "default", limit: int = 500):
+    return memory.graph(namespace=namespace, limit=limit)
 
 
 @app.post("/v1/consolidate")
